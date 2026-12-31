@@ -8004,8 +8004,8 @@ fn hash_line_after_chrom_exclusion_is_documented() {
     assert_page_states(
         "intended-divergences.md",
         &[
-            "Two hundred and ninety differences lie outside every class",
-            "Each of the two hundred and ninety [differences outside the classes]",
+            "Two hundred and ninety-one differences lie outside every class",
+            "Each of the two hundred and ninety-one [differences outside the classes]",
             "Ensembl VEP takes a VCF header's last single-`#` line as its column line, so a `#` \
              line after the `#CHROM` line leaves its sample list empty: `--individual all` writes \
              no row, a list is refused, `--individual_zyg` writes no `ZYG`, and the VCF output \
@@ -14132,8 +14132,8 @@ fn plugin_cols_names_matched_exactly_class_is_documented() {
     assert_page_states(
         "intended-divergences.md",
         &[
-            "Two hundred and ninety differences lie outside every class",
-            "Each of the two hundred and ninety [differences outside the classes]",
+            "Two hundred and ninety-one differences lie outside every class",
+            "Each of the two hundred and ninety-one [differences outside the classes]",
             "so a name holding a regular-expression metacharacter (`gwasGeneI.`) passes the test \
              and heads a column, named by the pattern's text, whose every value is undefined; \
              vep-rs matches the name to the column names exactly and refuses one the header lacks, \
@@ -20224,12 +20224,12 @@ fn the_index_counts_its_entries_outside_the_classes() {
         .lines()
         .filter(|line| line.starts_with("| [`"))
         .count();
-    assert_eq!(rows, 306, "entry rows of docs/intended-divergences.md");
+    assert_eq!(rows, 307, "entry rows of docs/intended-divergences.md");
     assert_page_states(
         "intended-divergences.md",
         &[
-            "Two hundred and ninety differences lie outside every class",
-            "Each of the two hundred and ninety [differences outside the classes]",
+            "Two hundred and ninety-one differences lie outside every class",
+            "Each of the two hundred and ninety-one [differences outside the classes]",
         ],
     );
 }

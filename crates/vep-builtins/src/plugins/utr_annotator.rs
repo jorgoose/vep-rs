@@ -257,7 +257,11 @@ impl UtrAnnotatorPlugin {
             } else {
                 variant.ref_allele.len()
             };
-            let alt_coding = oriented_alt(variant.alt_allele(), model.strand);
+            // The allele as a reverse-strand record writes it is not the forward
+            // allele the transcript's strand turns; Ensembl VEP's plugin takes it as
+            // written (`variation_feature_seq`, `:153`).
+            let (_, alt) = variant.forward_strand_alleles();
+            let alt_coding = oriented_alt(&alt, model.strand);
             positions
                 .allele_span(model.strand, variant.start, ref_len)
                 .and_then(|span| {
@@ -1897,6 +1901,50 @@ mod tests {
                 "CapDistanceToStart=41:DistanceToCDS=9:DistanceToStop=96:KozakContext=ATGATGC:KozakStrength=Moderate:type=inFrame_oORF",
                 "strand {strand}"
             );
+        }
+    }
+
+    /// A record given on the reverse strand reports the start codon its
+    /// forward-strand twin reports, for a substitution and an insertion: the plugin
+    /// is handed the forward allele whichever strand the record writes it on.
+    #[test]
+    fn a_reverse_strand_record_reports_what_its_forward_twin_reports() {
+        let written_in_reverse = |allele: &[u8]| {
+            if allele == b"-" {
+                allele.to_vec()
+            } else {
+                reverse_complement(allele)
+            }
+        };
+        for strand in [1, -1] {
+            let fixture = Fixture::new(strand, &[]);
+            for (index, reference, alternate, annotation) in [
+                (
+                    25,
+                    "C",
+                    "T",
+                    "CapDistanceToStart=24:DistanceToCDS=26:DistanceToStop=NA:KozakContext=GACATGC:KozakStrength=Moderate:type=OutOfFrame_oORF",
+                ),
+                (
+                    3,
+                    "-",
+                    "ATG",
+                    "CapDistanceToStart=3:DistanceToCDS=50:DistanceToStop=NA:KozakContext=CCGATGC:KozakStrength=Weak:type=OutOfFrame_oORF",
+                ),
+            ] {
+                let mut variant =
+                    fixture.variant(index, reference, alternate, &[Consequence::FivePrimeUtrVariant]);
+                variant.strand = vep_core::coordinate::Strand::Reverse;
+                variant.ref_allele = written_in_reverse(&variant.ref_allele);
+                variant.alt_alleles = vec![written_in_reverse(variant.alt_allele())];
+                fixture
+                    .plugin
+                    .run_batch(std::slice::from_mut(&mut variant))
+                    .unwrap();
+                let out = &variant.transcript_consequences[0].plugin_data;
+                assert_eq!(out[CONSEQUENCE_KEY], UAUG_GAINED_FLAG, "strand {strand}");
+                assert_eq!(out[ANNOTATION_KEY], annotation, "strand {strand}");
+            }
         }
     }
 

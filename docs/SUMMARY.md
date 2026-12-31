@@ -78,6 +78,7 @@
     - [A start codon left whole that UTRAnnotator reports lost](divergences/utrannotator-lost-start-after-insertion.md)
     - [A shifted upstream ORF that UTRAnnotator leaves off its frameshift list](divergences/utrannotator-frameshift-at-stop-boundary.md)
     - [A lost stop codon that UTRAnnotator reports as a frameshift](divergences/utrannotator-lost-stop-written-before-stop-codon.md)
+    - [A record given on the reverse strand that UTRAnnotator reads as written](divergences/utrannotator-reverse-strand-record.md)
     - [The NearestExonJB value of a later allele or record at the same span](divergences/nearest-exon-jb-shared-span-cache.md)
     - [The NearestExonJB exon set of a shifted indel under `--shift_3prime 1`](divergences/nearest-exon-jb-shifted-span.md)
     - [The NearestExonJB item of two exons without stable ids](divergences/nearest-exon-jb-id-less-exon-fold.md)

@@ -1,0 +1,79 @@
+entry = "utrannotator_reverse_strand_record"
+page = "docs/divergences/utrannotator-reverse-strand-record.md"
+verified_against = "116.3"
+image = "ensemblorg/ensembl-vep@sha256:2a46b0ba4ac544a87136aad92af92050ccbbf09098c1ce306d7e88ef7ed19aa3"
+input_class = "unobserved"
+input_class_basis = "well-formed under the Ensembl VEP documentation, \"Data formats\", Default Ensembl VEP input, whose strand column is + (forward) or - (reverse); not seen in the measured datasets"
+notes = "Two substitutions in upstream ORFs of the reverse-strand ENST00000619120, each written on both strands. G>T at 21:14546344 turns the codon TGC into the stop codon TGA; G>T at 21:14546209 turns CAA into AAA, no stop codon. Ensembl VEP splices the complement of a reverse-strand record's base, so it misses the first stop codon and reports one at the second; vep-rs writes each pair alike. The further run gives the reverse-strand records in region format."
+
+[input]
+format = "ensembl"
+text = """
+21	14546344	14546344	G/T	+	stop_gained_fwd
+21	14546344	14546344	C/A	-	stop_gained_rev
+21	14546209	14546209	G/T	+	no_stop_fwd
+21	14546209	14546209	C/A	-	no_stop_rev
+"""
+
+[cache]
+species = "homo_sapiens"
+assembly = "GRCh38"
+json_cache = "tests/golden/116/GRCh38-plugin-utr-annotator/json_cache"
+fasta = "tests/golden/116/GRCh38-plugin-utr-annotator/reference.fa.gz"
+
+[run]
+flags = ["--plugin", "UTRAnnotator,file={corpus}/data/uORF_5UTR_GRCh38_PUBLIC.chr21.txt"]
+
+[compare]
+kind = "rows"
+where = { feature = "ENST00000619120" }
+columns = ["Uploaded_variation", "Allele", "cDNA_position", "5UTR_consequence"]
+
+[expected]
+ensembl_vep = [
+  "no_stop_fwd | T | 152 | -",
+  "no_stop_rev | A | 152 | 5_prime_UTR_uORF_stop_codon_gain_variant",
+  "stop_gained_fwd | T | 17 | 5_prime_UTR_uORF_stop_codon_gain_variant",
+  "stop_gained_rev | A | 17 | -",
+]
+vep_rs = [
+  "no_stop_fwd | T | 152 | -",
+  "no_stop_rev | A | 152 | -",
+  "stop_gained_fwd | T | 17 | 5_prime_UTR_uORF_stop_codon_gain_variant",
+  "stop_gained_rev | A | 17 | 5_prime_UTR_uORF_stop_codon_gain_variant",
+]
+
+[[also]]
+notes = "The two reverse-strand records in region format."
+
+[also.input]
+format = "region"
+text = """
+21:14546344-14546344:-1/A
+21:14546209-14546209:-1/A
+"""
+
+[also.compare]
+kind = "rows"
+where = { feature = "ENST00000619120" }
+columns = ["Location", "Allele", "cDNA_position", "5UTR_consequence"]
+
+[also.expected]
+ensembl_vep = [
+  "21:14546209 | A | 152 | 5_prime_UTR_uORF_stop_codon_gain_variant",
+  "21:14546344 | A | 17 | -",
+]
+vep_rs = [
+  "21:14546209 | A | 152 | -",
+  "21:14546344 | A | 17 | 5_prime_UTR_uORF_stop_codon_gain_variant",
+]
+
+[implementation]
+code = [
+    "crates/vep-builtins/src/plugins/utr_annotator.rs::UtrAnnotatorPlugin::annotate",
+    "crates/vep-core/src/variant.rs::InputVariant::forward_strand_alleles",
+]
+tests = [
+    "crates/vep-builtins/src/plugins/utr_annotator.rs::tests::a_reverse_strand_record_reports_what_its_forward_twin_reports",
+    "crates/vep-cli/tests/utrannotator_reverse_strand_record.rs::a_reverse_strand_record_writes_the_rows_of_its_forward_strand_twin",
+]

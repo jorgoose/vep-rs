@@ -280,7 +280,7 @@ NearestExonJB and Downstream, are documented classes no tool codes, since no
 committed row falls under them. Each section names the rows a comparison would
 set aside.
 
-Six more UTRAnnotator behaviours have their own pages:
+Seven more UTRAnnotator behaviours have separate pages:
 
 - [several analyses firing](../divergences/utrannotator-consequence-precedence.md),
   the class `utrannotator_consequence_precedence`
@@ -288,6 +288,7 @@ Six more UTRAnnotator behaviours have their own pages:
 - [one gained that stood in place](../divergences/utrannotator-gained-start-remade-in-place.md)
 - [an ORF off the frameshift list](../divergences/utrannotator-frameshift-at-stop-boundary.md)
 - [a lost stop reported as a frameshift](../divergences/utrannotator-lost-stop-written-before-stop-codon.md)
+- [a reverse-strand record](../divergences/utrannotator-reverse-strand-record.md)
 - [a symbolic allele's reading](../output/structural-variants.md#utrannotator-on-a-symbolic-allele-the-text-del-scored-as-a-five-base-deletion)
 
 [Intended divergences from Ensembl VEP](../intended-divergences.md) lists them
