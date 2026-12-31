@@ -4468,8 +4468,12 @@ fn add_exonic_splice_region(
     // Every differing region is visited, as Ensembl VEP's _get_differing_regions XORs
     // ref/alt character by character and groups consecutive differences; a complex indel
     // with matching bases inside the pair (ACCCCA to CTTCC shares CC at positions
-    // 3-4) yields multiple non-contiguous regions.
-    let regions = get_differing_regions(variant);
+    // 3-4) yields multiple non-contiguous regions. An allele that writes an insertion
+    // after its span changes no base of the span.
+    let regions = match insertion_after_the_span(variant) {
+        Some(anchors) => smallvec![anchors],
+        None => get_differing_regions(variant),
+    };
     // The same regions as Ensembl VEP maps them, `$vf_start + $region->{e}` with no
     // clamp to the reference span: the frameshift skip reads these, because a
     // net-insertion delins whose region runs past the reference span overlaps
@@ -4532,11 +4536,9 @@ fn add_exonic_splice_region(
     // VEP's `BaseTranscriptVariationAllele::_intron_effects` assigns the
     // flag inside its nested loops instead of OR-ing it, so a later region that
     // does not qualify overwrites an earlier one that did; that overwrite is a VEP
-    // defect and is not reproduced here.
-    let mut splice_region_hit = false;
-
+    // defect and is not reproduced here. The donor terms of a short intron are read
+    // from each region as well (lines 183-201), never from a base between two regions.
     for (&(v_start, v_end), &perl_region) in regions.iter().zip(&perl_regions) {
-        let mut region_hit = false;
         for intron in introns {
             if skipped_for(intron, perl_region) {
                 continue;
@@ -4561,68 +4563,18 @@ fn add_exonic_splice_region(
                     .flatten()
                     .any(|(fs, fe)| overlap_perl(v_start, v_end, fs, fe));
 
-            if donor_exonic_hit || acceptor_exonic_hit || spill_hit {
-                region_hit = true;
+            if (donor_exonic_hit || acceptor_exonic_hit || spill_hit)
+                && !add_short_intron_far_boundary_donor_terms(
+                    consequences,
+                    transcript,
+                    v_start,
+                    v_end,
+                    intron.start,
+                    intron.end,
+                )
+            {
+                push_unique(consequences, Consequence::SpliceRegionVariant);
             }
-        }
-
-        splice_region_hit = splice_region_hit || region_hit;
-    }
-
-    if !splice_region_hit {
-        return;
-    }
-
-    // Short-intron donor terms take the first hitting region; the first hit is
-    // what selects the sub-term.
-    let (v_start_first, v_end_first) = exonic_splice_differing_region(variant);
-
-    for intron in introns {
-        // This span stands in for every region at once, so the intron is skipped
-        // here when any region skips it.
-        if perl_regions.iter().any(|&r| skipped_for(intron, r)) {
-            continue;
-        }
-
-        let donor_exonic_start = intron.start.saturating_sub(3);
-        let donor_exonic_end = intron.start.saturating_sub(1);
-        let donor_hit = donor_exonic_end > 0
-            && overlap_perl(
-                v_start_first,
-                v_end_first,
-                donor_exonic_start,
-                donor_exonic_end,
-            );
-
-        let acceptor_exonic_start = intron.end + 1;
-        let acceptor_exonic_end = intron.end + 3;
-        let acceptor_hit = overlap_perl(
-            v_start_first,
-            v_end_first,
-            acceptor_exonic_start,
-            acceptor_exonic_end,
-        );
-
-        let outside_intron = !overlap_perl(v_start_first, v_end_first, intron.start, intron.end);
-        let spill_hit = outside_intron
-            && spill_windows(intron)
-                .into_iter()
-                .flatten()
-                .any(|(fs, fe)| overlap_perl(v_start_first, v_end_first, fs, fe));
-
-        if !(donor_hit || acceptor_hit || spill_hit) {
-            continue;
-        }
-
-        if !add_short_intron_far_boundary_donor_terms(
-            consequences,
-            transcript,
-            v_start_first,
-            v_end_first,
-            intron.start,
-            intron.end,
-        ) {
-            push_unique(consequences, Consequence::SpliceRegionVariant);
         }
     }
 }
@@ -4845,58 +4797,6 @@ fn get_differing_regions_perl_unclamped(variant: &InputVariant) -> DifferingRegi
     ));
 
     regions
-}
-
-/// Compute differing-region coordinates for exonic splice region checks,
-/// preserving Ensembl VEP's inversion semantics for insertions.
-///
-/// This function returns inverted coordinates (start > end) for pure insertions
-/// and for complex indels whose entire ref allele is consumed by shared
-/// prefix/suffix. This matches Ensembl VEP's `_get_differing_regions` output.
-///
-/// note: This returns a single span (prefix/suffix trimmed). For complex indels,
-/// `get_differing_regions` should be used instead to get all non-contiguous segments.
-fn exonic_splice_differing_region(variant: &InputVariant) -> (u64, u64) {
-    let lo = variant.start.min(variant.end);
-    let hi = variant.start.max(variant.end);
-
-    let ref_allele = variant.ref_allele.as_slice();
-    let alt_allele = variant.alt_allele();
-    let ref_is_dash = ref_allele == b"-" || ref_allele.is_empty();
-    let alt_is_dash = alt_allele == b"-" || alt_allele.is_empty();
-
-    if ref_is_dash {
-        // Pure insertion: Ensembl VEP's _get_differing_regions returns {s: 0, e: -1},
-        // which gives r_start = vf_start, r_end = vf_start - 1 (inverted).
-        // Use (hi, lo), which is (max, min): inverted so overlap_perl returns false
-        // for exonic boundary positions.
-        return (hi, lo);
-    }
-    if alt_is_dash {
-        return (lo, hi);
-    }
-
-    let min_len = ref_allele.len().min(alt_allele.len());
-
-    let mut prefix = 0usize;
-    while prefix < min_len && ref_allele[prefix].eq_ignore_ascii_case(&alt_allele[prefix]) {
-        prefix += 1;
-    }
-
-    let mut suffix = 0usize;
-    while suffix < min_len.saturating_sub(prefix)
-        && ref_allele[ref_allele.len() - 1 - suffix]
-            .eq_ignore_ascii_case(&alt_allele[alt_allele.len() - 1 - suffix])
-    {
-        suffix += 1;
-    }
-
-    // Not normalised: when prefix + suffix >= ref_allele.len() the result is
-    // inverted (start > end), as in Ensembl VEP.
-    (
-        lo.saturating_add(prefix as u64),
-        hi.saturating_sub(suffix as u64),
-    )
 }
 
 /// Ensembl VEP `within_mature_miRNA`: the transcript is biotype `miRNA` and the raw

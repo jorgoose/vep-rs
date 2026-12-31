@@ -497,7 +497,7 @@ fn concordance_exonic_insertion_three_bases_into_exon_no_splice_region() {
 
 /// Large insertion must not over-call splice_region: its cDNA position is within
 /// 3bp of an exon boundary but its genomic anchor (narrowed via
-/// `exonic_splice_differing_region`) is not, and Ensembl VEP's `_intron_overlap()` uses
+/// `get_differing_regions`) is not, and Ensembl VEP's `_intron_overlap()` uses
 /// the narrowed span.
 ///
 /// Expected (Ensembl VEP): no splice_region_variant.
@@ -532,26 +532,17 @@ fn concordance_large_insertion_far_from_exon_boundary_no_splice_region() {
     );
 }
 
-/// A complex indel whose full ref span reaches the exonic splice window, while
-/// its insertion point does not, gets no `splice_region_variant` from the
-/// exonic side.
+/// A complex indel takes its splice terms from the bases that differ index by index
+/// (`_get_differing_regions`, VariationFeatureOverlapAllele.pm:405-460), with no trim
+/// of the bases its alleles share at either end.
 ///
-/// When `prefix + suffix >= ref_allele.len()`, `exonic_splice_differing_region()`
-/// must narrow to the insertion point `(lo + prefix, hi - suffix)` as Ensembl VEP's
-/// `_get_differing_regions` does; the full ref span can reach the exonic splice
-/// window when the net-insertion point is far away.
-///
-/// Example: `ref=GCCTAAG, alt=GCCCTAAG` (7bp→8bp, net +1bp after prefix=2, suffix=4)
-/// at exon positions 25_000_293-25_000_299 (ending 1bp from intron boundary). The full
-/// span [25_000_293, 25_000_299] overlaps the donor exonic window [25_000_297, 25_000_299],
-/// but the insertion point [25_000_295, 25_000_296] does not.
-///
-/// The intron side compares the alleles index by index: indices 3, 4 and 6
-/// differ (25_000_296, 25_000_297, 25_000_299) and the alternate allele's
-/// eighth base stands on the intron's first base, past the span. Ensembl VEP
-/// writes splice_donor_variant from that position alone. The span holds no
-/// donor base, so the term is not written, and the differing bases inside the
-/// exonic window give `splice_region_variant`.
+/// `ref=GCCTAAG, alt=GCCCTAAG` at exon positions 25_000_293-25_000_299, the last of
+/// them beside the intron: indices 3, 4 and 6 differ (25_000_296, 25_000_297,
+/// 25_000_299) and the alternate allele's eighth base stands on the intron's first
+/// base, past the span. Ensembl VEP writes `splice_donor_variant` from that position
+/// alone. The span holds no donor base, so the term is not written
+/// (`splice_term_past_the_record_span`), and the differing bases inside the exonic
+/// window, 25_000_297-25_000_299, give `splice_region_variant`.
 #[test]
 fn concordance_complex_indel_consumed_ref_takes_splice_region_from_its_span() {
     let tx = make_test_transcript();
@@ -559,20 +550,6 @@ fn concordance_complex_indel_consumed_ref_takes_splice_region_from_its_span() {
 
     // Exon 1 ends at 25_000_299. Intron 1 starts at 25_000_300.
     // Donor exonic window: [25_000_297, 25_000_299] (3bp before intron start).
-    //
-    // Complex indel spanning 7 exonic bases ending at the splice boundary:
-    //   Genomic: 25_000_293-25_000_299 (ref = GCCTAAG)
-    //   Alt:     GCCCTAAG (8bp, net +1bp insertion of 'C' after prefix 'GCC')
-    //
-    // Prefix: GCC (3 bytes match)
-    // Suffix: TAAG (4 bytes match from the end)
-    // prefix + suffix = 7 = ref_len → entire ref consumed
-    //
-    // Ensembl VEP's _get_differing_regions: start+3=25_000_296, end-4=25_000_295
-    //   → inverted (25_000_296, 25_000_295) = insertion point
-    //   → does not overlap [25_000_297, 25_000_299]
-    //
-    // The full span (25_000_293, 25_000_299) would overlap.
     let variant = InputVariant::new(
         "21".into(),
         25_000_293,
@@ -602,8 +579,8 @@ fn concordance_complex_indel_consumed_ref_takes_splice_region_from_its_span() {
 /// Complex indel should fire splice_region when
 /// its differing region is within the exonic splice window.
 ///
-/// The narrowing above must not suppress a legitimate call: a 2bp complex indel
-/// two bases before the intron, whose XOR region falls within the 3bp window.
+/// A 2bp complex indel two bases before the intron, whose XOR region falls within the
+/// 3bp window.
 #[test]
 fn concordance_complex_indel_consumed_ref_splice_region_when_near_boundary() {
     let tx = make_test_transcript();
@@ -6798,6 +6775,64 @@ fn concordance_exonic_snv_near_eight_bp_intron_no_splice_region() {
          splice_region_variant; got: {:?}",
         tc.consequences
     );
+}
+
+/// A substitution beside a one-base intron takes its donor terms from the bases that
+/// differ (`_intron_effects`, BaseTranscriptVariationAllele.pm:117-201). The rows are
+/// those Ensembl VEP 116.3 writes for GRCh38 `10 87864107 CAC TAT`, `10 87864106 GCA
+/// TCT` and `10 87864105 GGC TGA` on ENST00000693560 (PTEN, intron 87864104): a kept
+/// donor fifth base gives no term, and a changed one leaves out the donor region term.
+#[test]
+fn concordance_substitution_past_a_one_base_intron_reads_the_bases_that_differ() {
+    // Intron 1 is 25_000_300 forward and 25_005_700 reverse; `offset` counts from it in
+    // the transcript's direction. The alleles are on the transcript's strand.
+    let forward = make_transcript_with_short_first_intron(1);
+    let reverse = make_reverse_transcript_with_short_first_intron(1);
+    let rows: [(u64, &[u8], &[u8], &[&str]); 3] = [
+        (
+            3,
+            b"GCT",
+            b"TCA",
+            &["missense_variant", "splice_donor_region_variant"],
+        ),
+        (
+            2,
+            b"TGC",
+            b"AGA",
+            &["missense_variant", "splice_donor_5th_base_variant"],
+        ),
+        (
+            1,
+            b"CTG",
+            b"ATT",
+            &[
+                "splice_donor_variant",
+                "missense_variant",
+                "splice_donor_region_variant",
+            ],
+        ),
+    ];
+    for (offset, reference, alternate, terms) in rows {
+        let start = 25_000_300 + offset;
+        let variant = InputVariant::new(
+            "21".into(),
+            start,
+            start + 2,
+            reference.to_vec(),
+            alternate.to_vec(),
+        );
+        crate::test_helpers::assert_consequence_set_eq(&consequence_of(&variant, &forward), terms);
+
+        let end = 25_005_700 - offset;
+        let variant = InputVariant::new(
+            "21".into(),
+            end - 2,
+            end,
+            crate::coding::reverse_complement(reference),
+            crate::coding::reverse_complement(alternate),
+        );
+        crate::test_helpers::assert_consequence_set_eq(&consequence_of(&variant, &reverse), terms);
+    }
 }
 
 /// Guard: an insertion anchored near a short intron must not get the term.
