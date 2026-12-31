@@ -246,6 +246,7 @@
     - [The order of the `CLIN_SIG` lists of two known variants](divergences/clin-sig-allele-list-order.md)
     - [The order of one allele's ClinVar terms](divergences/clin-sig-allele-term-order.md)
     - [A ClinVar significance that holds several classifications](divergences/clin-sig-allele-value-cut-at-semicolon.md)
+    - [The `CLIN_SIG` of a record given on the reverse strand](divergences/clin-sig-reverse-strand-record.md)
     - [A transcript stored across the origin of a circular sequence](divergences/transcript-across-circular-origin.md)
     - [Known variants behind a cache variation line with no start](divergences/cache-variation-line-without-a-start.md)
     - [A transcript on genetic code 26, which Ensembl VEP reads under the standard code](divergences/pachysolen-nuclear-code-read-as-standard.md)

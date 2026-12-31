@@ -23,6 +23,7 @@ use indexmap::IndexMap;
 use vep_core::consequence::{
     Consequence, FeatureType, OwnSpanPositions, RowKind, TranscriptConsequence,
 };
+use vep_core::coordinate::Strand;
 use vep_core::custom_annotation::{
     CustomAnnotations, CustomFieldValue, CustomRecord, CustomStats, CustomValue,
 };
@@ -3180,7 +3181,7 @@ pub fn colocated_field(field: &str) -> bool {
 /// first one with allele-specific entries, duplicates kept (:1125). Every
 /// entry allele of a variant whose `clin_sig_ref_allele` differs from the
 /// reference `REF_ALLELE` prints ([`feature_reference`]) is reverse-complemented
-/// first (:1049, 1100-1112).
+/// first (:1049, 1100-1112), and so is every one a reverse-strand record reads.
 fn colocated_column(
     field: &str,
     variant: &InputVariant,
@@ -3276,7 +3277,10 @@ fn feature_reference<'v>(variant: &'v InputVariant, options: &FieldOptions) -> C
 }
 
 /// The `CLIN_SIG` of a row over the variants that print on it, in order
-/// (`colocated_column`).
+/// (`colocated_column`). The entry alleles stand on the forward strand, so a
+/// record given on the reverse strand reads their complements. Ensembl VEP tells
+/// the strand by ClinVar's reference allele alone (OutputFactory.pm:1100-1103),
+/// which a cache need not store and which can equal its own complement.
 fn clin_sig_column(
     variant: &InputVariant,
     allele: &str,
@@ -3285,6 +3289,7 @@ fn clin_sig_column(
     list_sep: &str,
 ) -> String {
     let ref_allele = feature_reference(variant, options);
+    let given_on_reverse = variant.strand == Strand::Reverse;
     let per_allele = options.clin_sig_allele == ClinSigAllele::PerAllele;
     let mut terms: Vec<&str> = Vec::new();
     let mut by_allele: Vec<String> = Vec::new();
@@ -3295,10 +3300,11 @@ fn clin_sig_column(
             .as_deref()
             .filter(|clinvar| per_allele && clinvar.clin_sig_allele.is_some());
         if let Some(clinvar) = allele_specific {
-            let flip = clinvar
-                .clin_sig_ref_allele
-                .as_deref()
-                .is_some_and(|ref_entry| perl_true(ref_entry) && ref_entry != ref_allele);
+            let flip = given_on_reverse
+                || clinvar
+                    .clin_sig_ref_allele
+                    .as_deref()
+                    .is_some_and(|ref_entry| perl_true(ref_entry) && ref_entry != ref_allele);
             // Ensembl VEP's `%cs_hash` joins each entry allele's terms with `,` in entry
             // order and is read at the row's allele alone, so only that allele's
             // terms are gathered.

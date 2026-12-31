@@ -8,6 +8,8 @@
 //! annotates `21 500 A G` against it. The expected values are the ones Ensembl
 //! VEP 116.3 wrote for that stored value; every identifier is invented.
 //!
+//! One test reads its own records, given on both strands in the Ensembl format.
+//!
 //! The tests of a `pubmed` or `var_synonyms` value the cache cut at 1,024
 //! bytes hold vep-rs to the stored list without its cut last item, where
 //! Ensembl VEP 116.3 prints that item as an id.
@@ -679,6 +681,107 @@ fn clin_sig_lists_of_two_known_variants_stand_in_the_variants_order() {
     assert_eq!(
         out.default["CLIN_SIG"],
         "likely_pathogenic%3Blikely_pathogenic,pathogenic"
+    );
+}
+
+/// The lines of the `CLIN_SIG` test of a record's strand: each record, then the same change
+/// written on the other strand.
+const BOTH_STRANDS: &str = "\
+21\t501\t500\t-/A\t+\tinsertion_forward
+21\t501\t500\t-/T\t-\tinsertion_reverse
+21\t600\t601\tAT/CC\t+\ttwo_bases_forward
+21\t600\t601\tAT/GG\t-\ttwo_bases_reverse
+21\t700\t700\tC/T\t+\tone_base_forward
+21\t700\t700\tG/A\t-\tone_base_reverse
+21\t800\t801\tTC/CA\t+\tno_reference_forward
+21\t800\t801\tGA/TG\t-\tno_reference_reverse
+";
+
+/// A record given on the reverse strand prints the ClinVar terms of the change it makes, those
+/// its spelling on the forward strand prints. ClinVar's entries stand on the forward strand:
+/// inserting `T` on the reverse strand is the entry `A`, and `AT` to `GG` the entry `CC`.
+/// Ensembl VEP 116.3 complements the entries only where the cache stores ClinVar's reference and
+/// the record's differs from it (OutputFactory.pm:1100-1112); `-` and `AT` read the same on both
+/// strands, and the last known variant stores none. It writes `benign` for `insertion_reverse`,
+/// the terms of the other insertion, and no `CLIN_SIG` for `two_bases_reverse` and
+/// `no_reference_reverse` (`clin_sig_reverse_strand_record`).
+#[test]
+fn clin_sig_of_a_reverse_strand_record_is_that_of_its_forward_spelling() {
+    let known: [Known; 4] = [
+        &[
+            ("start", "501"),
+            ("end", "500"),
+            ("allele_string", "-/A/T"),
+            ("clin_sig", "pathogenic,benign"),
+            ("clin_sig_allele", "A:pathogenic;T:benign"),
+            ("clin_sig_ref_allele", "-"),
+        ],
+        &[
+            ("start", "600"),
+            ("end", "601"),
+            ("allele_string", "AT/CC"),
+            ("clin_sig", "pathogenic"),
+            ("clin_sig_allele", "CC:pathogenic"),
+            ("clin_sig_ref_allele", "AT"),
+        ],
+        &[
+            ("start", "700"),
+            ("allele_string", "C/T"),
+            ("clin_sig", "pathogenic"),
+            ("clin_sig_allele", "T:pathogenic"),
+            ("clin_sig_ref_allele", "C"),
+        ],
+        &[
+            ("start", "800"),
+            ("end", "801"),
+            ("allele_string", "TC/CA"),
+            ("clin_sig", "pathogenic"),
+            ("clin_sig_allele", "CA:pathogenic"),
+        ],
+    ];
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let cache = cache(dir, &known);
+    let input = dir.join("in.txt");
+    std::fs::write(&input, BOTH_STRANDS).unwrap();
+    let out = dir.join("out.txt");
+    let output = common::isolated_vep(dir)
+        .stdin(Stdio::null())
+        .arg("-i")
+        .arg(&input)
+        .arg("-o")
+        .arg(&out)
+        .arg("--json_cache")
+        .arg(&cache)
+        .args(["--format", "ensembl", "--check_existing"])
+        .args(["--no_stats", "--force_overwrite", "--quiet"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "vep --format ensembl failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = std::fs::read_to_string(out).unwrap();
+    let rows: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    let row = |id: &str, location: &str, allele: &str, known: &str| {
+        format!(
+            "{id}\t{location}\t{allele}\t-\t-\t-\tintergenic_variant\t-\t-\t-\t-\t-\t{known}\t\
+             IMPACT=MODIFIER;CLIN_SIG=pathogenic"
+        )
+    };
+    assert_eq!(
+        rows,
+        [
+            row("insertion_forward", "21:500-501", "A", "rs9920000001"),
+            row("insertion_reverse", "21:500-501", "T", "rs9920000001"),
+            row("two_bases_forward", "21:600-601", "CC", "rs9920000002"),
+            row("two_bases_reverse", "21:600-601", "GG", "rs9920000002"),
+            row("one_base_forward", "21:700", "T", "rs9920000003"),
+            row("one_base_reverse", "21:700", "A", "rs9920000003"),
+            row("no_reference_forward", "21:800-801", "CA", "rs9920000004"),
+            row("no_reference_reverse", "21:800-801", "TG", "rs9920000004"),
+        ]
     );
 }
 

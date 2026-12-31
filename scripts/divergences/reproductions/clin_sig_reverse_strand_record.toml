@@ -1,0 +1,70 @@
+entry = "clin_sig_reverse_strand_record"
+page = "docs/divergences/clin-sig-reverse-strand-record.md"
+verified_against = "116.3"
+image = "ensemblorg/ensembl-vep@sha256:2a46b0ba4ac544a87136aad92af92050ccbbf09098c1ce306d7e88ef7ed19aa3"
+input_class = "unobserved"
+input_class_basis = "well-formed under the Ensembl VEP documentation, \"Data formats\", Default Ensembl VEP input, whose strand column is + (forward) or - (reverse); not seen in the measured datasets"
+notes = "The identifiers and the positions are invented. The known variant rs9930000001 is an insertion between 21:500 and 21:501 with the ClinVar entries A:pathogenic and T:benign, and rs9930000002 the substitution AT/CC at 21:600-601 with the entry CC:pathogenic. rs9930000003 is the substitution TC/CA at 21:800-801 with the entry CA:pathogenic and no stored ClinVar reference, the cells of rs2146237965 in the release 116 cache. Each change is given once on each strand. The one step writes a cache of the three variants and no transcript for each engine, so the run needs no Ensembl cache. Ensembl VEP reads the entries as written where the record's reference equals ClinVar's, which `-` and `AT` do on both strands, and where the cache stores no reference (OutputFactory.pm:1100-1112); vep-rs complements them for every reverse-strand record."
+
+prepare = [
+  '''cols=chr,variation_name,failed,somatic,start,end,allele_string,strand,clin_sig,phenotype_or_disease,clin_sig_allele,clin_sig_ref_allele,clinical_impact,pubmed,var_synonyms
+perl="$STAGE/perl-cache/homo_sapiens/116_GRCh38"; json="$STAGE/json-cache"
+mkdir -p "$perl/21" "$json/transcripts/21" "$json/variations/21"
+row() { printf '21\t%s\t.\t.\t%s\t%s\t%s\t.\t%s\t1\t%s\t%s\t.\t.\t.\n' "$@"; }
+{ row rs9930000001 501 500 -/A/T pathogenic,benign 'A:pathogenic;T:benign' -; row rs9930000002 600 601 AT/CC pathogenic CC:pathogenic AT; row rs9930000003 800 801 TC/CA pathogenic CA:pathogenic .; } > "$STAGE/known.tsv"
+printf 'species\thomo_sapiens\nassembly\tGRCh38\nsource_dbSNP\t156\nvar_type\ttabix\nvariation_cols\t%s\n' "$cols" > "$perl/info.txt"
+bgzip -c "$STAGE/known.tsv" > "$perl/21/all_vars.gz"
+tabix -C -s 1 -b 5 -e 5 "$perl/21/all_vars.gz"
+printf '[]' > "$json/transcripts/21/1-1000000.json"
+cut -f 2- "$STAGE/known.tsv" | tr '\t' ' ' | gzip -n > "$json/variations/21/1-1000000_var.gz"
+printf '{"assembly": "GRCh38", "source_versions": {"dbSNP": "156"}, "variation_cols": ["%s"]}\n' "$(printf '%s' "${cols#chr,}" | sed 's/,/", "/g')" > "$json/info.json"''',
+]
+
+[input]
+format = "ensembl"
+text = """
+21	501	500	-/A	+	insertion_forward
+21	501	500	-/T	-	insertion_reverse
+21	600	601	AT/CC	+	two_bases_forward
+21	600	601	AT/GG	-	two_bases_reverse
+21	800	801	TC/CA	+	no_reference_forward
+21	800	801	GA/TG	-	no_reference_reverse
+"""
+
+[cache]
+species = "homo_sapiens"
+assembly = "GRCh38"
+json_cache = "{stage}/json-cache"
+perl_cache = "{stage}/perl-cache"
+
+[run]
+flags = ["--check_existing"]
+format = "default"
+
+[compare]
+kind = "rows"
+columns = ["Location", "Allele", "Existing_variation", "CLIN_SIG"]
+
+[expected]
+ensembl_vep = [
+    "21:500-501 | A | rs9930000001 | pathogenic",
+    "21:500-501 | T | rs9930000001 | benign",
+    "21:600-601 | CC | rs9930000002 | pathogenic",
+    "21:600-601 | GG | rs9930000002 | -",
+    "21:800-801 | CA | rs9930000003 | pathogenic",
+    "21:800-801 | TG | rs9930000003 | -",
+]
+vep_rs = [
+    "21:500-501 | A | rs9930000001 | pathogenic",
+    "21:500-501 | T | rs9930000001 | pathogenic",
+    "21:600-601 | CC | rs9930000002 | pathogenic",
+    "21:600-601 | GG | rs9930000002 | pathogenic",
+    "21:800-801 | CA | rs9930000003 | pathogenic",
+    "21:800-801 | TG | rs9930000003 | pathogenic",
+]
+
+[implementation]
+code = ["crates/vep-io/src/output/fields.rs::clin_sig_column"]
+tests = [
+    "crates/vep-cli/tests/colocated_list_fields.rs::clin_sig_of_a_reverse_strand_record_is_that_of_its_forward_spelling",
+]
