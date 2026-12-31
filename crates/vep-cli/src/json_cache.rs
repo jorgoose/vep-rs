@@ -1523,14 +1523,30 @@ fn parse_shard_transcripts(
         .iter()
         .find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
         .copied();
-    if first == Some(b'{') {
-        let map: BTreeMap<String, Vec<Option<JsonTranscript>>> = serde_json::from_slice(data)?;
-        return Ok(map
+    let map_of_arrays = first == Some(b'{');
+    // A shard checked as UTF-8 once is not checked again at each key and string.
+    match std::str::from_utf8(data) {
+        Ok(text) => transcripts_of(serde_json::Deserializer::from_str(text), map_of_arrays),
+        Err(_) => transcripts_of(serde_json::Deserializer::from_slice(data), map_of_arrays),
+    }
+}
+
+/// The transcripts of one whole shard, a map of arrays under `map_of_arrays`,
+/// else a bare array ([`parse_shard_transcripts`]).
+fn transcripts_of<'de, R: serde_json::de::Read<'de>>(
+    mut shard: serde_json::Deserializer<R>,
+    map_of_arrays: bool,
+) -> serde_json::Result<Vec<JsonTranscript>> {
+    let transcripts = if map_of_arrays {
+        BTreeMap::<String, Vec<Option<JsonTranscript>>>::deserialize(&mut shard)?
             .into_values()
             .flat_map(|v| v.into_iter().flatten())
-            .collect());
-    }
-    serde_json::from_slice(data)
+            .collect()
+    } else {
+        Vec::deserialize(&mut shard)?
+    };
+    shard.end()?;
+    Ok(transcripts)
 }
 
 /// The identity a loaded transcript is de-duplicated on: its source cache and

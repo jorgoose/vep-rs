@@ -603,3 +603,82 @@ fn a_transcript_shard_the_cache_cannot_read_ends_a_vcf_run_under_cache() {
         );
     }
 }
+
+/// A byte that is not UTF-8 ends the run where it stands in a key or in a
+/// string the loader reads, by its line and column, and is passed over in a
+/// field the loader drops. A shard cut inside a character is refused for its
+/// unclosed string, and one with text after its transcripts for that text. A
+/// bare array and a map of arrays are refused alike.
+#[test]
+fn a_shard_with_a_byte_that_is_not_utf8_is_refused_where_the_loader_reads_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("cache");
+    let shard = cache.join("transcripts/21/1-1000000.json");
+    std::fs::create_dir_all(shard.parent().unwrap()).unwrap();
+    std::fs::write(cache.join("info.json"), r#"{"assembly":"GRCh38"}"#).unwrap();
+    let annotate = |body: &[u8]| {
+        std::fs::write(&shard, body).unwrap();
+        run(dir.path(), &cache, &["--symbol"])
+    };
+    // The member stands on a line of its own, the third.
+    let transcript = |member: &[u8]| {
+        let head = br#"
+{"stable_id":"ENST00000000001","gene_stable_id":"ENSG00000000001","start":100,"end":900,"strand":1,"biotype":"lncRNA","source":"havana","exons":[{"start":100,"end":900,"rank":1}],"variation_effect_feature_cache":{"mapper":{"pair_count":1,"start_phase":-1,"pairs":[{"from_start":1,"from_end":801,"to_start":100,"to_end":900,"ori":1}]}},
+"#;
+        [head, member, b"}"].concat()
+    };
+    let refused = |body: &[u8], reason: &str| {
+        let output = annotate(body);
+        let err = stderr(&output);
+        assert_eq!(output.status.code(), Some(1), "{reason}: {err}");
+        assert_eq!(
+            err,
+            format!(
+                "ERROR: [cache] Cannot read the transcript cache for chromosome 21: \
+                 Failed to parse {}: {reason}\n",
+                shard.display()
+            )
+        );
+    };
+    for (open, close) in [("[", "]"), (r#"{"21":["#, ",null]}")] {
+        let whole =
+            |member: &[u8]| [open.as_bytes(), &transcript(member), close.as_bytes()].concat();
+        refused(
+            &whole(b"\"gene_sym\xffbol\":\"ABC1\""),
+            "invalid unicode code point at line 3 column 10",
+        );
+        refused(
+            &whole(b"\"gene_symbol\":\"AB\xffC1\""),
+            "invalid unicode code point at line 3 column 18",
+        );
+        for field in ["gene_symbol", "description"] {
+            let cut = [
+                open.as_bytes(),
+                b"\n{\n\n\"",
+                field.as_bytes(),
+                b"\":\"AB\xc3",
+            ]
+            .concat();
+            refused(&cut, "EOF while parsing a string at line 4 column 18");
+        }
+        let mut followed = whole(b"\"gene_symbol\":\"ABC1\"");
+        followed.extend_from_slice(b"\n]");
+        refused(&followed, "trailing characters at line 4 column 1");
+
+        let output = annotate(&whole(
+            b"\"description\":\"a\xffb\",\"gene_symbol\":\"ABC1\"",
+        ));
+        let err = stderr(&output);
+        assert_eq!(output.status.code(), Some(0), "{err}");
+        let written = std::fs::read_to_string(dir.path().join("out.txt")).unwrap();
+        let row = written.lines().find(|l| !l.starts_with('#')).unwrap();
+        assert!(
+            row.contains("non_coding_transcript_exon_variant") && row.contains("SYMBOL=ABC1"),
+            "{row}"
+        );
+    }
+    refused(
+        b"{\"2\xff1\":[]}",
+        "invalid unicode code point at line 1 column 4",
+    );
+}
