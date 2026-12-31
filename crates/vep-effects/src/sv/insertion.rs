@@ -537,12 +537,13 @@ fn classify_upstream_downstream(
 /// the reverse, for every structural class. `_overlaps_start_codon` (:965-990) runs
 /// first and needs `cdna_start` and `cdna_end` defined, which `cdna_start_unshifted`
 /// (BaseTranscriptVariation.pm:194-209) leaves undefined when either end of the span
-/// maps to a Gap, so both span ends must lie in exons; it also returns 0 on a
-/// `cds_start_NF` transcript, and reads those three bases as the start codon
-/// on every other. Here the arm holds only where a start codon stands at the
-/// coding start (`crate::coding::start_codon_stands_at_the_coding_start`),
-/// asked last, of a span that reaches the three bases. `start_retained_variant`
-/// co-fires in Ensembl VEP on every such
+/// maps to a Gap, so both span ends must lie in exons; the pair of flanks of an
+/// insertion, or of any class whose END is its POS (`start = end + 1`), takes both from
+/// one exonic flank (Mapper.pm:516-558). It also returns 0 on a `cds_start_NF`
+/// transcript, and reads those three bases as the start codon on every other. Here the
+/// arm holds only where a start codon stands at the coding start
+/// (`crate::coding::start_codon_stands_at_the_coding_start`), asked last, of a span that
+/// reaches the three bases. `start_retained_variant` co-fires in Ensembl VEP on every such
 /// allele because `_ins_del_start_altered` returns 0 for a
 /// `TranscriptStructuralVariationAllele` without reading sequence; that term is not
 /// emitted here.
@@ -562,10 +563,14 @@ pub(super) fn structural_start_lost(transcript: &Transcript, sv_start: u64, sv_e
             .iter()
             .any(|e| pos >= e.start && pos <= e.end)
     };
+    let ends_have_cdna = if sv_start == sv_end + 1 {
+        in_exon(sv_start) || in_exon(sv_end)
+    } else {
+        in_exon(sv_start) && in_exon(sv_end)
+    };
     sv_end >= start_lo
         && sv_start <= start_hi
-        && in_exon(sv_start)
-        && in_exon(sv_end)
+        && ends_have_cdna
         && crate::coding::start_codon_stands_at_the_coding_start(transcript)
 }
 
@@ -1542,6 +1547,51 @@ mod tests {
             pair_set(25_000_299, &tx),
             sorted(&["coding_sequence_variant", "feature_elongation"])
         );
+    }
+
+    /// Between the second base of a start codon and the intron that splits it: the exonic
+    /// flank gives the pair both cDNA positions, `(3, 2)` of the coding sequence, so the
+    /// start codon is tested. Ensembl VEP 116.3 writes `start_lost` for
+    /// `3 13480349 T <INS> SVTYPE=INS;END=13480349` on ENST00000404548.
+    #[test]
+    fn a_pair_at_the_intron_that_splits_a_start_codon_is_start_lost() {
+        let mut tx = make_test_transcript();
+        tx.coding_region_start = Some(25_000_298);
+        tx.cdna_coding_start = Some(299);
+        let mapper = tx.vefc.as_mut().and_then(|vefc| vefc.mapper.as_mut());
+        mapper
+            .expect("the test transcript has a mapper")
+            .cdna_coding_start = 299;
+        assert_eq!(
+            pair_set(25_000_299, &tx),
+            sorted(&[
+                "coding_sequence_variant",
+                "feature_elongation",
+                "start_lost"
+            ])
+        );
+    }
+
+    /// One exonic flank gives an insertion's pair both cDNA positions on either strand,
+    /// whether the intron follows the first or the second base of the start codon. A pair
+    /// one base further in has none, though the three genomic positions from the coding
+    /// start can still hold it.
+    #[test]
+    fn structural_start_lost_takes_one_exonic_flank_of_a_pair_at_a_split_start_codon() {
+        for bases_before_the_intron in [1, 2] {
+            // Exon 1 ends at 25_000_299.
+            let mut forward = make_test_transcript();
+            forward.coding_region_start = Some(25_000_300 - bases_before_the_intron);
+            assert!(structural_start_lost(&forward, 25_000_300, 25_000_299));
+            assert!(!structural_start_lost(&forward, 25_000_301, 25_000_300));
+
+            // Exon 3 starts at 25_004_000, and the reverse strand reads down from it.
+            let mut reverse = make_test_transcript();
+            reverse.strand = Strand::Reverse;
+            reverse.coding_region_end = Some(25_003_999 + bases_before_the_intron);
+            assert!(structural_start_lost(&reverse, 25_004_000, 25_003_999));
+            assert!(!structural_start_lost(&reverse, 25_003_999, 25_003_998));
+        }
     }
 
     /// Between the intron and the first base of exon 2 (CDS position 251): the 3' flank
