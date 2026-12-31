@@ -199,6 +199,11 @@ pub fn calculate(
                 cds_pos,
                 prot_pos,
             } => {
+                // The structural `start_lost` tests no variant class
+                // (`Utils/VariationEffect.pm:886-896`).
+                if super::insertion::structural_start_lost(transcript, bp, bp) {
+                    consequences.push(Consequence::StartLost);
+                }
                 consequences.push(Consequence::CodingSequenceVariant);
                 cdna_position = Some(cdna_pos.to_string());
                 cds_position = Some(cds_pos.to_string());
@@ -341,7 +346,14 @@ pub fn calculate_paired_mate(
     config: &crate::consequences::EffectsConfig,
 ) -> Option<TranscriptConsequence> {
     let mate = mate_breakpoint(variant)?;
-    crate::consequences::calculate_consequences(&mate, transcript, config)
+    let mut row = crate::consequences::calculate_consequences(&mate, transcript, config)?;
+    // A mate-side row names the region the mate lies in, not the codon
+    // (`docs/divergences/defect-e.md`).
+    if row.consequences.contains(&Consequence::StartLost) {
+        row.consequences.retain(|c| *c != Consequence::StartLost);
+        row.impact = super::most_severe_impact(&row.consequences);
+    }
+    Some(row)
 }
 
 /// The mate breakend of a paired allele as a point breakend on its own chromosome: the
@@ -696,6 +708,42 @@ mod tests {
         assert_eq!(tc.cds_position, Some("51".to_string()));
         // Protein pos: (51 - 1) / 3 + 1 = 17
         assert_eq!(tc.protein_position, Some("17".to_string()));
+    }
+
+    /// A breakend on a base of the start codon, 25_000_050-25_000_052, is `start_lost`,
+    /// as Ensembl VEP 116.3 writes it for a record with and without a mate; the row of
+    /// a mate that lies there names its region alone.
+    #[test]
+    fn a_breakend_in_the_start_codon_is_start_lost() {
+        let tx = make_test_transcript();
+        for bp in 25_000_050..=25_000_052 {
+            let row = calculate(&make_native_single_breakend(bp), &tx, 5000, 5000)
+                .expect("the breakend's row");
+            assert_eq!(
+                row.consequences.to_vec(),
+                [Consequence::StartLost, Consequence::CodingSequenceVariant]
+            );
+            assert_eq!(row.impact, Impact::HIGH);
+        }
+        let mate_side = calculate_paired_mate(
+            &make_cross_chromosome_bnd(25_000_051),
+            &tx,
+            &EffectsConfig::default(),
+        )
+        .expect("the mate's row");
+        assert_eq!(
+            mate_side.consequences.to_vec(),
+            [
+                Consequence::FeatureTruncation,
+                Consequence::CodingSequenceVariant
+            ]
+        );
+        let after = calculate(&make_native_single_breakend(25_000_053), &tx, 5000, 5000)
+            .expect("the breakend's row");
+        assert_eq!(
+            after.consequences.to_vec(),
+            [Consequence::CodingSequenceVariant]
+        );
     }
 
     #[test]

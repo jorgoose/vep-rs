@@ -6,7 +6,7 @@
 
 On a structural allele, a symbolic one such as `<DEL>`, the retention test behind `start_retained_variant` returns "not altered" for every structural allele before reading anything, and the term is its negation; `start_retained_variant` is the wrong member. In both cases one term was computed from the record and the other was not.
 
-**What vep-rs does instead.** vep-rs writes one of the two terms, the one the record supports: `start_retained_variant` on a sequence deletion whose rebuilt sequence still begins with `ATG`, `start_lost` on a structural deletion whose interval contains the codon. The two are never written together. On a transcript that shows no start codon it writes neither, which is the entry [`start_codon_overlap_without_start_codon`](start-codon-overlap-without-start-codon.md).
+**What vep-rs does instead.** vep-rs writes one of the two terms, the one the record supports: `start_retained_variant` on a sequence deletion whose rebuilt sequence still begins with `ATG`, `start_lost` on a structural allele whose span covers a base of the codon with both ends in exons. It can be a deletion, a gain, an inversion, a copy-number variation or a breakend. The two are never written together. On a transcript that shows no start codon it writes neither, which is the entry [`start_codon_overlap_without_start_codon`](start-codon-overlap-without-start-codon.md).
 
 **Where it is in Ensembl VEP's source** (`ensembl-variation`, `Bio/EnsEMBL/Variation/Utils/VariationEffect.pm`):
 - `start_lost`, lines 851-903. The sequence branch (lines 869-883) calls `_inv_start_altered` (lines 906-944), whose `substr($utr_and_translateable, $atg_start, 3)` at line 939 reads at the old UTR length and whose `ne 'ATG'` test is line 941. The structural branch (lines 886-896, at 891 and 894) is an overlap of the span with the codon's three coordinates.
@@ -197,7 +197,7 @@ The comparators set a matching pair aside whole, so this cell is not compared.
 
 ### 4.1 What a reader needs to know first
 
-The structural-variant sets are scored by a different script from the SNP/indel datasets, and structural deletions and gains over a start codon reach the structural branch of class 3. Nothing new happens in either engine; the same predicate is applied by the structural-variant comparator. The terms are those of [3.1](#31-what-a-reader-needs-to-know-first).
+The structural-variant sets are scored by a different script from the SNP/indel datasets, and structural deletions and gains over a start codon reach the structural branch of class 3. Nothing new happens in either engine; the same predicate is applied by the structural-variant comparator. Both engines write `start_lost` for an inversion, a copy-number variation and a breakend over a start codon as well, and Ensembl VEP writes `start_retained_variant` beside it; the counts of this section are of deletions and gains alone. The terms are those of [3.1](#31-what-a-reader-needs-to-know-first).
 
 ### 4.2 The record
 

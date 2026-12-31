@@ -15,9 +15,9 @@
 //! is in ensembl-vep release/116.3 (`Bio/EnsEMBL/VEP/`).
 
 use super::{
-    engulfed_transcript_row_terms, frameshift_intron_span, is_mature_mirna_sv, overlaps_any_exon,
-    overlaps_any_intron_trimmed, overlaps_cds_exon, overlaps_five_prime_utr,
-    overlaps_polypyrimidine_tract, overlaps_three_prime_utr,
+    engulfed_transcript_row_terms, frameshift_intron_span, insertion::structural_start_lost,
+    is_mature_mirna_sv, overlaps_any_exon, overlaps_any_intron_trimmed, overlaps_cds_exon,
+    overlaps_five_prime_utr, overlaps_polypyrimidine_tract, overlaps_three_prime_utr,
 };
 use smallvec::{smallvec, SmallVec};
 use std::sync::Arc;
@@ -29,6 +29,7 @@ use vep_core::variant::InputVariant;
 /// Calculate consequences for a structural inversion against a transcript.
 ///
 /// Inversions take the region-based overlap terms Ensembl VEP assigns:
+/// - `start_lost` when the INV covers a start-codon base with both ends in exons
 /// - `coding_sequence_variant`, `5_prime_UTR_variant`, `3_prime_UTR_variant`,
 ///   `intron_variant` when the INV overlaps those regions
 /// - `coding_transcript_variant` for protein-coding transcripts fully contained
@@ -143,6 +144,10 @@ fn calculate_protein_coding_consequences(
     sv_start: u64,
     sv_end: u64,
 ) {
+    if structural_start_lost(transcript, sv_start, sv_end) {
+        push_unique(consequences, Consequence::StartLost);
+    }
+
     // An inversion wholly inside a frameshift intron takes its region's term: the
     // coding or UTR term of `frameshift_intron_span` here, the non-coding term of
     // `calculate_non_coding_consequences` on a transcript without a translation.
@@ -501,6 +506,36 @@ mod tests {
             csq.consequences
         );
         assert_eq!(csq.impact, Impact::MODIFIER);
+    }
+
+    /// Ensembl VEP's structural `start_lost` tests no variant class
+    /// (`Utils/VariationEffect.pm:886-896`): an INV over the start codon,
+    /// 25_000_050-25_000_052, carries the term where both its ends lie in exons.
+    #[test]
+    fn an_inversion_over_the_start_codon_is_start_lost() {
+        let tx = make_test_transcript();
+        let row = calculate(&make_inversion(25_000_040, 25_000_100), &tx, 5000, 5000)
+            .expect("the inversion's row");
+        assert_eq!(
+            row.consequences.to_vec(),
+            [
+                Consequence::StartLost,
+                Consequence::CodingSequenceVariant,
+                Consequence::FivePrimeUtrVariant
+            ]
+        );
+        assert_eq!(row.impact, Impact::HIGH);
+        // An end inside intron 1 has no cDNA position, so the codon is not tested.
+        let into_intron = calculate(&make_inversion(25_000_040, 25_001_000), &tx, 5000, 5000)
+            .expect("the inversion's row");
+        assert_eq!(
+            into_intron.consequences.to_vec(),
+            [
+                Consequence::CodingSequenceVariant,
+                Consequence::FivePrimeUtrVariant,
+                Consequence::IntronVariant
+            ]
+        );
     }
 
     #[test]

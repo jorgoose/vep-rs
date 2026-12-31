@@ -112,9 +112,9 @@ The other `src/sv/` modules:
 | `src/sv/deletion.rs` | `<DEL>` and mobile-element deletions | `transcript_ablation` when the deletion contains the transcript, otherwise `feature_truncation` with the region terms. `stop_lost` over a stop-codon base unless the span's first base in transcript order lies in an incomplete terminal codon, `start_lost` over a start-codon base when both ends are exonic. |
 | `src/sv/duplication.rs` | `<DUP>` and `<DUP:TANDEM>` | `transcript_amplification` when the duplication contains the transcript, `feature_elongation` when it lies inside the transcript and overlaps exonic sequence, the region terms otherwise. |
 | `src/sv/insertion.rs` | `<INS>`, `<INS:ME:*>` and the `<CNV:TR>` gain, in ranged, point and pair forms | `feature_elongation` inside the transcript over exonic sequence, `start_lost` over a start-codon base. |
-| `src/sv/inversion.rs` | `<INV>` | Region terms only, never `transcript_ablation`. `coding_transcript_variant` for a contained protein-coding transcript. |
-| `src/sv/cnv.rs` | `<CNV>`, `<CN0>` to `<CN9>` and `<CPX>` | `<CN0>` takes the deletion rules, `<CN2>` the duplication rules, every other copy number the overlap terms alone. |
-| `src/sv/breakend.rs` | Breakends in bracket and dot notation | `calculate` for the record's own breakpoint, `calculate_paired_mate` for the row on the mate chromosome. `feature_truncation` only when the allele's own breakend lies inside the transcript body and names a mate. |
+| `src/sv/inversion.rs` | `<INV>` | The region terms, with `start_lost` over a start-codon base when both ends are exonic, never `transcript_ablation`. `coding_transcript_variant` for a contained protein-coding transcript. |
+| `src/sv/cnv.rs` | `<CNV>`, `<CN0>` to `<CN9>` and `<CPX>` | `<CN0>` takes the deletion rules, `<CN2>` the duplication rules, every other copy number the overlap terms, with `start_lost` over a start-codon base when both ends are exonic. A VCF record's `<CPX>` takes the overlap terms alone. |
+| `src/sv/breakend.rs` | Breakends in bracket and dot notation | `calculate` for the record's own breakpoint, `calculate_paired_mate` for the row on the mate chromosome. `start_lost` over a start-codon base on the record's own row alone. `feature_truncation` only when the allele's own breakend lies inside the transcript body and names a mate. |
 
 ## Public API
 

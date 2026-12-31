@@ -10,23 +10,25 @@
 //! - **CN2** → duplication class: transcript_amplification if fully contained,
 //!   otherwise feature_elongation + regional consequences (like `<DUP>`).
 //! - **CN1, CN3–CN9, generic `<CNV>`** → copy_number_variation class: regional
-//!   overlap consequences only. No feature_truncation/elongation/amplification/ablation.
+//!   overlap consequences and start_lost only. No
+//!   feature_truncation/elongation/amplification/ablation.
 //!
 //! `Parser.pm` is `Bio/EnsEMBL/VEP/Parser.pm` in ensembl-vep release/116; the other
 //! Ensembl VEP source citations name modules of ensembl-variation release/116
 //! (`Bio/EnsEMBL/Variation/...`, `Config.pm` being `Utils/Config.pm`).
 
 use super::{
-    engulfed_transcript_row_terms, frameshift_intron_span, is_mature_mirna_sv, overlaps_any_exon,
-    overlaps_any_intron_trimmed, overlaps_cds_exon, overlaps_five_prime_utr,
-    overlaps_polypyrimidine_tract, overlaps_three_prime_utr, structural_stop_lost,
+    engulfed_transcript_row_terms, frameshift_intron_span, insertion::structural_start_lost,
+    is_mature_mirna_sv, overlaps_any_exon, overlaps_any_intron_trimmed, overlaps_cds_exon,
+    overlaps_five_prime_utr, overlaps_polypyrimidine_tract, overlaps_three_prime_utr,
+    structural_stop_lost,
 };
 use smallvec::{smallvec, SmallVec};
 use std::sync::Arc;
 use vep_core::consequence::{Consequence, ConsequenceList, Impact, TranscriptConsequence};
 use vep_core::coordinate::Strand;
 use vep_core::transcript::Transcript;
-use vep_core::variant::InputVariant;
+use vep_core::variant::{InputVariant, VariantClass};
 
 /// Structural effect class inferred from the ALT allele, matching Ensembl VEP's
 /// `Parser.pm` classification of CN alleles.
@@ -203,6 +205,15 @@ pub(crate) fn calculate(
     let is_coding = transcript.has_cds();
 
     if is_coding {
+        // A VCF record of a type Ensembl VEP lacks, `<CPX>` among them, is one it
+        // skips, and its row claims overlap alone (`docs/divergences/defect-c.md`);
+        // the same type in the Ensembl format is annotated.
+        let claims_overlap_alone =
+            variant.variant_class == VariantClass::ComplexStructural && variant.vep_skip;
+        if !claims_overlap_alone && structural_start_lost(transcript, sv_start, sv_end) {
+            consequences.push(Consequence::StartLost);
+        }
+
         // A complete and an incomplete CDS get the same term.
         if overlaps_cds_exon(transcript, sv_start, sv_end)
             || frameshift_intron.is_some_and(|span| span.coding)
@@ -645,6 +656,42 @@ mod tests {
             vec![Consequence::CodingTranscriptVariant],
             "Generic CNV fully containing coding transcript should produce coding_transcript_variant only, got: {:?}",
             tc.consequences
+        );
+    }
+
+    /// Ensembl VEP's structural `start_lost` tests no variant class
+    /// (`Utils/VariationEffect.pm:886-896`), so a copy number variation over the
+    /// start codon, 25_000_050-25_000_052, carries the term whatever its copies, and
+    /// so does the word `CPX` of an Ensembl-format record; a `<CPX>` of a VCF record,
+    /// which Ensembl VEP skips, keeps its overlap terms alone.
+    #[test]
+    fn a_copy_number_variation_over_the_start_codon_is_start_lost() {
+        let tx = make_test_transcript();
+        for alt in [&b"<CNV>"[..], b"<CN0>", b"<CN2>", b"<CN3>"] {
+            let row = calculate(&make_cnv(alt, 25_000_040, 25_000_100), &tx, 5000, 5000)
+                .expect("the record's row");
+            assert!(row.consequences.contains(&Consequence::StartLost));
+            assert_eq!(row.impact, Impact::HIGH);
+        }
+        let mut complex = make_cnv(b"CPX", 25_000_040, 25_000_100);
+        complex.variant_class = VariantClass::ComplexStructural;
+        let row = calculate(&complex, &tx, 5000, 5000).expect("the record's row");
+        assert_eq!(
+            row.consequences.to_vec(),
+            [
+                Consequence::StartLost,
+                Consequence::CodingSequenceVariant,
+                Consequence::FivePrimeUtrVariant
+            ]
+        );
+        complex.vep_skip = true;
+        let row = calculate(&complex, &tx, 5000, 5000).expect("the record's row");
+        assert_eq!(
+            row.consequences.to_vec(),
+            [
+                Consequence::CodingSequenceVariant,
+                Consequence::FivePrimeUtrVariant
+            ]
         );
     }
 

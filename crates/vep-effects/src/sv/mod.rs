@@ -620,15 +620,11 @@ fn calculate_small_bnd_single_breakend(
     let mut tc = deletion::calculate(variant, transcript, upstream_distance, downstream_distance);
 
     if let Some(ref mut tc) = tc {
-        // Ensembl VEP's StructuralVariationOverlap assigns no stop_lost or start_lost to a
-        // BND-format SV; the deletion module adds them for structural deletions, and
-        // its feature_truncation for a record that names no mate.
-        tc.consequences.retain(|c| {
-            !matches!(
-                c,
-                Consequence::StopLost | Consequence::StartLost | Consequence::StartRetainedVariant
-            ) && (variant.mate_id.is_some() || *c != Consequence::FeatureTruncation)
-        });
+        // The deletion module adds `feature_truncation` for a record that names no
+        // mate. Its `start_lost` stands: Ensembl VEP's structural arm of that term
+        // tests no variant class (`Utils/VariationEffect.pm:886-896`).
+        tc.consequences
+            .retain(|c| variant.mate_id.is_some() || *c != Consequence::FeatureTruncation);
 
         // Ensembl builds one allele per entry of `($vf, @{$vf->get_breakends})`,
         // each with `-breakend => $_`, and `feature_truncation`'s only live arm for
@@ -963,7 +959,7 @@ pub fn calculate_sv_consequences(
         // record (ensembl-vep's AnnotationSource.pm:238), while an Ensembl-format record of such a
         // type is not marked for its type and is annotated under its word
         // (ensembl-vep's Parser/VEP_input.pm:137). vep-rs annotates both with the copy-number
-        // path's terms, overlap-only for `<CPX>` (`docs/divergences/defect-c.md`).
+        // path's terms, overlap-only for the marked record (`docs/divergences/defect-c.md`).
         VariantClass::ComplexStructural => {
             cnv::calculate(variant, transcript, upstream_distance, downstream_distance)
         }
@@ -1644,7 +1640,8 @@ mod tests {
     /// and the empty one ensembl-vep's `OutputFactory.pm:2038` at release/116.3 autovivifies
     /// before the terms are computed matches no feature's chromosome, so the predicate's live arm
     /// (`Utils/VariationEffect.pm:357-358`) fails.
-    /// Ensembl VEP 116.3 writes `coding_sequence_variant,5_prime_UTR_variant` for a
+    /// Ensembl VEP 116.3 writes `start_lost,coding_sequence_variant,5_prime_UTR_variant`,
+    /// with `start_retained_variant` beside them (`docs/divergences/defect-b.md`), for a
     /// `<BND>` span opening in a 5' UTR and running into the CDS; the same span under
     /// a record that names a mate adds `feature_truncation` on its own breakend.
     #[test]
@@ -1665,6 +1662,7 @@ mod tests {
         assert_eq!(
             terms(&tc),
             BTreeSet::from([
+                Consequence::StartLost,
                 Consequence::CodingSequenceVariant,
                 Consequence::FivePrimeUtrVariant
             ])
