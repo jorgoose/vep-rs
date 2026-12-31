@@ -198,7 +198,6 @@ pub(crate) fn calculate(
         }
         if hits_intron {
             consequences.push(Consequence::IntronVariant);
-            add_polypyrimidine_tract(&mut consequences, transcript, sv_start, sv_end);
         }
     } else {
         // feature_elongation only when INS is within the transcript and
@@ -216,16 +215,22 @@ pub(crate) fn calculate(
         }
         if hits_intron {
             consequences.push(Consequence::IntronVariant);
-            add_polypyrimidine_tract(&mut consequences, transcript, sv_start, sv_end);
         }
+    }
+
+    // The tract flag is set apart from `intronic` (`BaseTranscriptVariationAllele.pm:143-161`):
+    // the tract of an intron of 14 to 18 bases reaches into the two bases next to the donor
+    // exon, which the trim leaves out.
+    if overlaps_polypyrimidine_tract(transcript, sv_start, sv_end) {
+        consequences.push(Consequence::SplicePolypyrimidineTractVariant);
     }
 
     // Ensembl VEP `within_non_coding_gene` predicate:
     //   within_transcript AND NOT translation AND NOT mature_miRNA AND NOT non_coding_exon_variant
     // so an intron-only overlap on a non-coding transcript produces both
     // intron_variant and non_coding_transcript_variant, and an insertion on only
-    // the first or last 2bp of an intron the context term alone, a one-base
-    // mobile-element insertion like any other. The predicate never reads the
+    // the first or last 2bp of an intron, outside its tract, the context term alone,
+    // a one-base mobile-element insertion like any other. The predicate never reads the
     // biotype (`Utils/VariationEffect.pm:495-500`).
     if !is_protein_coding
         && !consequences.contains(&Consequence::NonCodingTranscriptExonVariant)
@@ -238,8 +243,8 @@ pub(crate) fn calculate(
         consequences.push(Consequence::NmdTranscriptVariant);
     }
 
-    // An insertion on only the first or last 2bp of an intron (the splice
-    // dinucleotides the trimmed check excludes) matches no Ensembl VEP predicate, so
+    // An insertion on only the first or last 2bp of an intron (the splice dinucleotides
+    // the trimmed check excludes), outside its tract, matches no Ensembl VEP predicate, so
     // Ensembl VEP writes its default term, `intergenic_variant`
     // (`BaseVariationFeatureOverlapAllele.pm:285`).
     if consequences.is_empty() {
@@ -469,22 +474,6 @@ fn mature_mirna_contains_pair(transcript: &Transcript, s: u64, e: u64) -> bool {
     super::mature_mirna_genomic_ranges(transcript)
         .iter()
         .any(|&(lo, hi)| e >= lo && s <= hi)
-}
-
-/// Add `splice_polypyrimidine_tract_variant` for an insertion that overlaps an intron:
-/// every insertion, point or ranged, a symbolic tandem repeat included, is a
-/// `StructuralVariationFeature` and takes the structural rule over its whole span.
-fn add_polypyrimidine_tract(
-    consequences: &mut ConsequenceList,
-    transcript: &Transcript,
-    sv_start: u64,
-    sv_end: u64,
-) {
-    if overlaps_polypyrimidine_tract(transcript, sv_start, sv_end)
-        && !consequences.contains(&Consequence::SplicePolypyrimidineTractVariant)
-    {
-        consequences.push(Consequence::SplicePolypyrimidineTractVariant);
-    }
 }
 
 /// Classify whether the SV is upstream or downstream of the transcript, within the
@@ -1441,6 +1430,59 @@ mod tests {
                 ]),
                 "{class:?}"
             );
+        }
+    }
+
+    /// The polypyrimidine tract of a 15-base intron, 25_000_300-25_000_314, holds the first
+    /// two bases of the intron on the forward strand and, mirrored, the last two on the
+    /// reverse strand; the intron term leaves both pairs out. Ensembl VEP 116.3 writes
+    /// `splice_polypyrimidine_tract_variant,non_coding_transcript_variant` for
+    /// `5 23688945 T <INS> SVTYPE=INS` on ENST00000511286, whose intron has 14 bases.
+    #[test]
+    fn an_insertion_on_the_far_bases_of_a_short_intron_is_in_its_tract() {
+        const TRACT: &str = "splice_polypyrimidine_tract_variant";
+        const NON_CODING: &str = "non_coding_transcript_variant";
+        const INTERGENIC: &str = "intergenic_variant";
+        let mut coding = make_test_transcript();
+        coding.exons[1].start = 25_000_315;
+        coding.introns[0].end = 25_000_314;
+        let vefc = coding
+            .vefc
+            .as_mut()
+            .expect("the test transcript has a VEFC");
+        vefc.introns = coding.introns.clone();
+        vefc.sorted_exons = coding.exons.clone();
+        let mut non_coding = coding.clone();
+        non_coding.biotype = "lncRNA".into();
+        non_coding.translation = None;
+        non_coding.coding_region_start = None;
+        non_coding.coding_region_end = None;
+
+        let first = [25_000_300, 25_000_301];
+        let last = [25_000_313, 25_000_314];
+        for (strand, in_tract, past_tract) in [
+            (Strand::Forward, first, last),
+            (Strand::Reverse, last, first),
+        ] {
+            coding.strand = strand;
+            non_coding.strand = strand;
+            let terms = |tx: &Transcript, pos: u64| -> Vec<String> {
+                let row = calculate(&make_ins(pos, pos), tx, 5000, 5000)
+                    .expect("a row inside the transcript");
+                row.consequences.iter().map(|c| c.to_string()).collect()
+            };
+            for pos in in_tract {
+                assert_eq!(terms(&coding, pos), [TRACT], "{strand:?} {pos}");
+                assert_eq!(
+                    terms(&non_coding, pos),
+                    [TRACT, NON_CODING],
+                    "{strand:?} {pos}"
+                );
+            }
+            for pos in past_tract {
+                assert_eq!(terms(&coding, pos), [INTERGENIC], "{strand:?} {pos}");
+                assert_eq!(terms(&non_coding, pos), [NON_CODING], "{strand:?} {pos}");
+            }
         }
     }
 
