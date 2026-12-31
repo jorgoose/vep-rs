@@ -527,10 +527,26 @@ impl<'a> AltCds<'a> {
     }
 }
 
+/// The codon window of one allele: a slice of the coding sequence for the
+/// reference, the bases cut from the alternate coding sequence otherwise.
+enum Codon<'a> {
+    Reference(&'a [u8]),
+    Alternate(Bases),
+}
+
+impl Codon<'_> {
+    fn bases(&self) -> &[u8] {
+        match self {
+            Codon::Reference(bases) => bases,
+            Codon::Alternate(bases) => bases,
+        }
+    }
+}
+
 /// `TranscriptVariationAllele::codon`: the codon window of one allele. An
 /// empty window is Perl's undefined substr, which prints `-` for both the codon
 /// and the peptide.
-fn codon(ctx: &CodingContext, allele: &Allele) -> Option<Bases> {
+fn codon<'a>(ctx: &CodingContext<'a>, allele: &Allele) -> Option<Codon<'a>> {
     let (Some(tr_start), Some(tr_end)) = (ctx.pep_start, ctx.pep_end) else {
         return None;
     };
@@ -552,7 +568,7 @@ fn codon(ctx: &CodingContext, allele: &Allele) -> Option<Bases> {
     };
 
     if allele.is_reference {
-        return Some(Bases::from_slice(substr(
+        return Some(Codon::Reference(substr(
             ctx.cds,
             codon_cds_start - 1,
             codon_len,
@@ -580,11 +596,19 @@ fn codon(ctx: &CodingContext, allele: &Allele) -> Option<Bases> {
     let alt_cds = AltCds {
         pieces: [upstream, alt.as_slice(), downstream],
     };
-    Some(alt_cds.substr(codon_cds_start - 1, codon_len + (allele_len - vf_nt_len)))
+    Some(Codon::Alternate(alt_cds.substr(
+        codon_cds_start - 1,
+        codon_len + (allele_len - vf_nt_len),
+    )))
 }
 
-/// `TranscriptVariationAllele::peptide` over the allele's codon window.
-fn peptide(ctx: &CodingContext, allele: &Allele, window: Option<&Bases>) -> Option<Bases> {
+/// The codon window `TranscriptVariationAllele::peptide` translates for an
+/// allele, `None` where the allele has no peptide.
+fn translated_window<'w>(
+    ctx: &CodingContext,
+    allele: &Allele,
+    window: Option<&'w Codon>,
+) -> Option<&'w [u8]> {
     // An alternate allele that holds unknown bases is translated on a row
     // that reads its peptide (`coding::unknown_bases_allele_is_translated`).
     if !is_perl_unambiguous_dna(allele.vf_seq)
@@ -592,21 +616,29 @@ fn peptide(ctx: &CodingContext, allele: &Allele, window: Option<&Bases>) -> Opti
     {
         return None;
     }
-    let codon = window?;
+    window.map(Codon::bases)
+}
+
+/// `TranscriptVariationAllele::peptide` over a [`translated_window`], appended
+/// to `out`; `None` where a SeqEdit leaves the peptide undefined. The SeqEdits
+/// index `out` by residue, so a reference peptide is the first thing in it.
+fn peptide(ctx: &CodingContext, is_reference: bool, codon: &[u8], out: &mut Vec<u8>) -> Option<()> {
     if codon.is_empty() {
-        return Some(Bases::from_slice(b"-"));
+        out.push(b'-');
+        return Some(());
     }
-    let whole_len = codon.len() / 3 * 3;
-    let mut pep: Bases = codon[..whole_len]
-        .chunks(3)
-        .map(|c| perl_translate_codon(c, ctx.codon_table))
-        .collect();
+    let start = out.len();
+    let (whole, partial) = codon.as_chunks::<3>();
+    out.extend(
+        whole
+            .iter()
+            .map(|c| perl_translate_codon(c, ctx.codon_table)),
+    );
     // SeqEdits apply to the reference peptide only, as `coding::peptide` applies them.
-    if allele.is_reference {
+    if is_reference {
         if let (Some(a), Some(b)) = (ctx.pep_start, ctx.pep_end) {
-            let mut edited = pep.to_vec();
             if !crate::coding::edit_reference_peptide(
-                &mut edited,
+                out,
                 ctx.seq_edits,
                 ctx.pep_seq,
                 ctx.cds,
@@ -616,16 +648,15 @@ fn peptide(ctx: &CodingContext, allele: &Allele, window: Option<&Bases>) -> Opti
             ) {
                 return None;
             }
-            pep = Bases::from_slice(&edited);
         }
     }
-    if whole_len < codon.len() && pep.as_slice() != b"*" {
-        pep.push(b'X');
+    if !partial.is_empty() && &out[start..] != b"*" {
+        out.push(b'X');
     }
-    if pep.is_empty() {
-        pep.push(b'-');
+    if out.len() == start {
+        out.push(b'-');
     }
-    Some(pep)
+    Some(())
 }
 
 /// `TranscriptVariation::codon_position`: 1-based position of the variant's
@@ -637,36 +668,43 @@ fn codon_position(ctx: &CodingContext) -> Option<i64> {
     Some((cdna_start - coding_start + ctx.phase_offset).rem_euclid(3) + 1)
 }
 
-/// `TranscriptVariationAllele::display_codon`: the codon window in lower case
-/// with this allele's own bases in upper case. The allele on the transcript's
-/// strand has the length of the given one, so the window is read off `vf_seq`.
-fn display_codon(ctx: &CodingContext, allele: &Allele, window: Option<&Bases>) -> Option<Bases> {
-    let codon = window?;
+/// `TranscriptVariationAllele::display_codon`, appended to `out`: the codon
+/// window in lower case with this allele's own bases in upper case. The allele
+/// on the transcript's strand has the length of the given one, so the window is
+/// read off `vf_seq`.
+fn display_codon(ctx: &CodingContext, allele: &Allele, codon: &[u8], out: &mut Vec<u8>) {
     if codon.is_empty() {
-        return Some(Bases::from_slice(b"-"));
+        out.push(b'-');
+        return;
     }
-    let mut display: Bases = codon.iter().map(|b| b.to_ascii_lowercase()).collect();
+    let start = out.len();
+    out.extend_from_slice(codon);
+    let display = &mut out[start..];
+    display.make_ascii_lowercase();
     if let Some(pos) = codon_position(ctx) {
         if allele.vf_seq != b"-" {
             let from = ((pos - 1).max(0) as usize).min(display.len());
             let to = (from + allele.vf_seq.len()).min(display.len());
-            for b in &mut display[from..to] {
-                *b = b.to_ascii_uppercase();
-            }
+            display[from..to].make_ascii_uppercase();
         }
     }
-    Some(display)
+}
+
+/// The text of a column's bytes, a byte outside UTF-8 replaced.
+fn column_text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
 }
 
 /// The codon windows of both alleles, each computed once; the peptide and
 /// display-codon rules read them.
-struct AlleleWindows {
-    reference: Option<Bases>,
-    alt: Option<Bases>,
+struct AlleleWindows<'a> {
+    reference: Option<Codon<'a>>,
+    alt: Option<Codon<'a>>,
 }
 
-impl AlleleWindows {
-    fn new(ctx: &CodingContext, reference: &Allele, alt: &Allele) -> Self {
+impl<'a> AlleleWindows<'a> {
+    fn new(ctx: &CodingContext<'a>, reference: &Allele, alt: &Allele) -> Self {
         AlleleWindows {
             reference: codon(ctx, reference),
             alt: codon(ctx, alt),
@@ -681,15 +719,22 @@ impl AlleleWindows {
         reference: &Allele,
         alt: &Allele,
     ) -> Option<String> {
-        let pep = peptide(ctx, alt, self.alt.as_ref())?;
-        let ref_pep = peptide(ctx, reference, self.reference.as_ref())?;
-        let mut s = String::with_capacity(ref_pep.len() + 1 + pep.len());
-        s.push_str(&String::from_utf8_lossy(&ref_pep));
-        if ref_pep != pep {
-            s.push('/');
-            s.push_str(&String::from_utf8_lossy(&pep));
+        let alt_codon = translated_window(ctx, alt, self.alt.as_ref())?;
+        let ref_codon = translated_window(ctx, reference, self.reference.as_ref())?;
+        // One residue per codon, one for a partial codon, and the separator.
+        let mut text = Vec::with_capacity(ref_codon.len() / 3 + alt_codon.len() / 3 + 3);
+        peptide(ctx, true, ref_codon, &mut text)?;
+        // A reference row's alternate is the reference allele, whose window and
+        // peptide are the reference's own.
+        if !alt.is_reference {
+            let separator = text.len();
+            text.push(b'/');
+            peptide(ctx, false, alt_codon, &mut text)?;
+            if text[..separator] == text[separator + 1..] {
+                text.truncate(separator);
+            }
         }
-        Some(s)
+        Some(column_text(text))
     }
 
     /// `display_codon_allele_string`: `ref/alt` display codons.
@@ -699,13 +744,13 @@ impl AlleleWindows {
         reference: &Allele,
         alt: &Allele,
     ) -> Option<String> {
-        let alt_codon = display_codon(ctx, alt, self.alt.as_ref())?;
-        let ref_codon = display_codon(ctx, reference, self.reference.as_ref())?;
-        let mut s = String::with_capacity(ref_codon.len() + 1 + alt_codon.len());
-        s.push_str(&String::from_utf8_lossy(&ref_codon));
-        s.push('/');
-        s.push_str(&String::from_utf8_lossy(&alt_codon));
-        Some(s)
+        let alt_codon = self.alt.as_ref()?.bases();
+        let ref_codon = self.reference.as_ref()?.bases();
+        let mut text = Vec::with_capacity(ref_codon.len().max(1) + 1 + alt_codon.len().max(1));
+        display_codon(ctx, reference, ref_codon, &mut text);
+        text.push(b'/');
+        display_codon(ctx, alt, alt_codon, &mut text);
+        Some(column_text(text))
     }
 }
 
@@ -1675,6 +1720,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A reference row (`--process_ref_homs`) reads the reference's edited
+    /// peptide for both of its alleles and prints it once, where the alternate
+    /// row of the same record prints the edited residue beside its own.
+    #[test]
+    fn a_reference_row_prints_the_edited_reference_peptide_once() {
+        let mut tx = forward_transcript();
+        tx.vefc.as_mut().unwrap().seq_edits = vec![SeqEdit {
+            start: 2,
+            end: 2,
+            alt_seq: "U".into(),
+        }];
+        let mut row = snv(1053, "G", "G");
+        row.reference_allele_row = true;
+        let d = display_fields(&row, &tx);
+        assert_eq!(d.amino_acids.as_deref(), Some("U"));
+        assert_eq!(d.codons.as_deref(), Some("Gct/Gct"));
+        let d = display_fields(&snv(1053, "G", "A"), &tx);
+        assert_eq!(d.amino_acids.as_deref(), Some("U/T"));
+        assert_eq!(d.codons.as_deref(), Some("Gct/Act"));
     }
 
     #[test]
