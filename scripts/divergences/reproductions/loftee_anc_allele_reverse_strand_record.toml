@@ -1,0 +1,61 @@
+entry = "loftee_anc_allele_reverse_strand_record"
+page = "docs/divergences/loftee-anc-allele-reverse-strand-record.md"
+verified_against = "116.3"
+image = "ensemblorg/ensembl-vep@sha256:2a46b0ba4ac544a87136aad92af92050ccbbf09098c1ce306d7e88ef7ed19aa3"
+input_class = "unobserved"
+input_class_basis = "well-formed under the Ensembl VEP documentation, \"Data formats\", Default Ensembl VEP input, whose strand column is + (forward) or - (reverse); not seen in the measured datasets"
+notes = "Ensembl VEP's LoF plugin is the LOFTEE repository's grch38 branch (--extra-dir loftee=<checkout>), and it reads the ancestral base through `samtools faidx`, which the image lacks: the run needs --tool-dir with samtools. The forward-strand records are the control: both engines write the same rows for them."
+
+# The ancestral FASTA reads T at both positions: the T of 21:32314600 C>T is the ancestral base and the A of 21:46326358 T>A is not.
+# Each substitution is written on the forward strand and on the reverse.
+[input]
+format = "ensembl"
+text = """
+21	32314600	32314600	C/T	+	ancestral_plus
+21	32314600	32314600	G/A	-	ancestral_minus
+21	46326358	46326358	T/A	+	derived_plus
+21	46326358	46326358	A/T	-	derived_minus
+"""
+
+[cache]
+species = "homo_sapiens"
+assembly = "GRCh38"
+json_cache = "tests/golden/116/GRCh38-plugin-loftee/json_cache"
+fasta = "tests/golden/116/GRCh38-plugin-loftee/reference.fa.gz"
+
+[run]
+tools = ["samtools"]
+flags = [
+  "--dir_plugins", "{loftee}",
+  "--plugin", "LoF,loftee_path:{loftee},human_ancestor_fa:{corpus}/plugin_data/human_ancestor.fa.gz,gerp_bigwig:{corpus}/plugin_data/gerp_conservation_scores.homo_sapiens.GRCh38.bw",
+]
+
+# The records' other rows are no loss of function and carry no LoF field.
+[compare]
+kind = "rows"
+where = { feature = ["ENST00000339944", "ENST00000652508"], consequence = "stop_gained" }
+columns = ["Uploaded_variation", "Location", "Allele", "Feature", "Consequence", "LoF", "LoF_filter"]
+
+[expected]
+ensembl_vep = [
+  "ancestral_minus | 21:32314600 | A | ENST00000339944 | stop_gained | LC | END_TRUNC",
+  "ancestral_plus | 21:32314600 | T | ENST00000339944 | stop_gained | LC | END_TRUNC,ANC_ALLELE",
+  "derived_minus | 21:46326358 | T | ENST00000652508 | stop_gained | LC | ANC_ALLELE",
+  "derived_plus | 21:46326358 | A | ENST00000652508 | stop_gained | HC | -",
+]
+vep_rs = [
+  "ancestral_minus | 21:32314600 | A | ENST00000339944 | stop_gained | LC | END_TRUNC,ANC_ALLELE",
+  "ancestral_plus | 21:32314600 | T | ENST00000339944 | stop_gained | LC | END_TRUNC,ANC_ALLELE",
+  "derived_minus | 21:46326358 | T | ENST00000652508 | stop_gained | HC | -",
+  "derived_plus | 21:46326358 | A | ENST00000652508 | stop_gained | HC | -",
+]
+
+[implementation]
+code = [
+    "crates/vep-builtins/src/plugins/loftee.rs::LofteePlugin::is_ancestral_allele",
+    "crates/vep-core/src/variant.rs::InputVariant::forward_strand_alleles",
+]
+tests = [
+    "crates/vep-builtins/src/plugins/loftee.rs::tests::a_reverse_strand_allele_is_compared_on_the_ancestors_strand",
+    "crates/vep-cli/tests/plugin_documented_rows.rs::loftee_gives_a_reverse_strand_record_its_forward_strand_twins_ancestral_call",
+]

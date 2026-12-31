@@ -1284,10 +1284,9 @@ impl LofteePlugin {
     /// (from `human_ancestor.fa`). SNP-only, mirroring LoFTEE's
     /// `check_for_ancestral_allele` (which ignores indels and multi-base alleles).
     ///
-    /// LoFTEE compares `variation_feature_seq`, the alt allele as the input record
-    /// writes it, with the forward-strand ancestral base (LoF.pm
-    /// `check_for_ancestral_allele`), so a record given on the reverse strand is
-    /// compared as written, not through its complement.
+    /// The ancestral FASTA holds the forward strand, so a record given on the
+    /// reverse strand is compared through its forward-strand allele, where
+    /// LoFTEE compares the allele as the record writes it (`LoF.pm:535-544`).
     fn is_ancestral_allele(&self, variant: &InputVariant) -> bool {
         if variant.variant_class != VariantClass::Snv {
             return false;
@@ -1297,7 +1296,8 @@ impl LofteePlugin {
         };
         match fasta.base(&variant.chr, variant.start) {
             Some(anc) => variant
-                .alt_allele()
+                .forward_strand_alleles()
+                .1
                 .first()
                 .is_some_and(|a| a.eq_ignore_ascii_case(&anc)),
             None => false,
@@ -3823,6 +3823,34 @@ mod tests {
             )),
             "{err}"
         );
+    }
+
+    /// A stop gain given on the reverse strand is filtered `ANC_ALLELE` where its
+    /// forward-strand twin is: over the four bases, the allele whose complement is
+    /// the ancestral base is, and the one written as that base is not.
+    #[test]
+    fn a_reverse_strand_allele_is_compared_on_the_ancestors_strand() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = LofteePlugin::new();
+        p.init(&[
+            format!(
+                "human_ancestor_fa={}",
+                write_rz_ancestor(dir.path()).display()
+            ),
+            "use_gerp_end_trunc=0".to_string(),
+        ])
+        .unwrap();
+        for pos in 1_500..1_504 {
+            for (ancestral, call) in [(true, "LC"), (false, "HC")] {
+                let (tc, mut variant) = row_at(pos, ancestral);
+                variant.strand = vep_core::coordinate::Strand::Reverse;
+                variant.ref_allele = revcomp(&variant.ref_allele);
+                variant.alt_alleles = vec![revcomp(variant.alt_allele())];
+                let row = p.run(&tc, &variant).unwrap();
+                assert_eq!(row["LoF"], call, "{pos}");
+                assert_eq!(row.contains_key("LoF_filter"), ancestral, "{pos}");
+            }
+        }
     }
 
     /// master's `LoF.pm` defaults `human_ancestor_fa` to `human_ancestor.fa.rz`,

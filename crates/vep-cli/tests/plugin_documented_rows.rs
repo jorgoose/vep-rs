@@ -1118,6 +1118,51 @@ fn loftee_filters_an_ancestral_allele_beside_a_sibling_allele() {
     assert_eq!(of("two | A | - | -"), 13, "{rows:#?}");
 }
 
+/// A stop gain written on each strand gets one `ANC_ALLELE` call, by the base it
+/// puts on the forward strand: the corpus's ancestral FASTA reads `T` at both
+/// positions, the alternate base of `21:32314600 C>T` and the reference base of
+/// `21:46326358 T>A`. Ensembl VEP 116.3 compares the allele as the record writes
+/// it (`LoF.pm:535-544`), so it writes `END_TRUNC` alone on `ancestral_minus`
+/// and `LC` with `ANC_ALLELE` on `derived_minus`.
+#[test]
+fn loftee_gives_a_reverse_strand_record_its_forward_strand_twins_ancestral_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = write(
+        dir.path(),
+        "strands.txt",
+        "21\t32314600\t32314600\tC/T\t+\tancestral_plus\n\
+         21\t32314600\t32314600\tG/A\t-\tancestral_minus\n\
+         21\t46326358\t46326358\tT/A\t+\tderived_plus\n\
+         21\t46326358\t46326358\tA/T\t-\tderived_minus\n",
+    );
+    let out = dir.path().join("out.txt");
+    let mut command = loftee_run(dir.path(), &input, &out, &loftee_corpus_gerp());
+    command.args(["--format", "ensembl"]);
+    let stop_gains: Vec<String> = cells(
+        &lines_of(command, &out),
+        &[
+            "Uploaded_variation",
+            "Allele",
+            "Feature",
+            "Consequence",
+            "LoF",
+            "LoF_filter",
+        ],
+    )
+    .into_iter()
+    .filter(|row| row.contains(" | stop_gained | "))
+    .collect();
+    assert_eq!(
+        stop_gains,
+        [
+            "ancestral_plus | T | ENST00000339944 | stop_gained | LC | END_TRUNC,ANC_ALLELE",
+            "ancestral_minus | A | ENST00000339944 | stop_gained | LC | END_TRUNC,ANC_ALLELE",
+            "derived_plus | A | ENST00000652508 | stop_gained | HC | -",
+            "derived_minus | T | ENST00000652508 | stop_gained | HC | -",
+        ]
+    );
+}
+
 /// The corpus's GC-donor record with a second alternate allele, `21 46126243
 /// C T,A`, on the two transcripts whose intron opens `GC` at 46126242. vep-rs
 /// tests each allele's own base: the `T` rows, which make the donor `GT`, read

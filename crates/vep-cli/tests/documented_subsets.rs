@@ -8004,8 +8004,8 @@ fn hash_line_after_chrom_exclusion_is_documented() {
     assert_page_states(
         "intended-divergences.md",
         &[
-            "Two hundred and ninety differences lie outside every class",
-            "Each of the two hundred and ninety [differences outside the classes]",
+            "Two hundred and ninety-one differences lie outside every class",
+            "Each of the two hundred and ninety-one [differences outside the classes]",
             "Ensembl VEP takes a VCF header's last single-`#` line as its column line, so a `#` \
              line after the `#CHROM` line leaves its sample list empty: `--individual all` writes \
              no row, a list is refused, `--individual_zyg` writes no `ZYG`, and the VCF output \
@@ -14132,8 +14132,8 @@ fn plugin_cols_names_matched_exactly_class_is_documented() {
     assert_page_states(
         "intended-divergences.md",
         &[
-            "Two hundred and ninety differences lie outside every class",
-            "Each of the two hundred and ninety [differences outside the classes]",
+            "Two hundred and ninety-one differences lie outside every class",
+            "Each of the two hundred and ninety-one [differences outside the classes]",
             "so a name holding a regular-expression metacharacter (`gwasGeneI.`) passes the test \
              and heads a column, named by the pattern's text, whose every value is undefined; \
              vep-rs matches the name to the column names exactly and refuses one the header lacks, \
@@ -19996,13 +19996,40 @@ fn loftee_nagnag_site_on_the_first_transcript_strand_is_documented() {
     assert_page_states(
         "plugins/loftee.md",
         &[
-            "Six behaviours of the LoF plugin",
+            "Seven behaviours of the LoF plugin",
             "`loftee_nagnag_site_first_transcript_strand`, tier 3",
         ],
     );
     assert_page_states(
         "intended-divergences.md",
         &["[`loftee_nagnag_site_first_transcript_strand`](divergences/loftee-nagnag-site-first-transcript-strand.md)"],
+    );
+}
+
+/// LoFTEE's `ANC_ALLELE` filter on a substitution given on the reverse strand
+/// (`is_ancestral_allele` in `loftee.rs`), held by
+/// `loftee_gives_a_reverse_strand_record_its_forward_strand_twins_ancestral_call`
+/// in `plugin_documented_rows.rs`, where Ensembl VEP's plugin compares the
+/// allele as the record writes it (`LoF.pm:535-544`).
+#[test]
+fn loftee_ancestral_allele_of_a_reverse_strand_record_is_documented() {
+    assert_page_states(
+        "divergences/loftee-anc-allele-reverse-strand-record.md",
+        &[
+            "compares the allele as the input wrote it with the ancestral base, which its FASTA \
+             holds on the forward strand",
+            "vep-rs compares the record's forward-strand allele with the ancestral base",
+            "| `ancestral_minus` | `LC`, `END_TRUNC` | `LC`, `END_TRUNC,ANC_ALLELE` |",
+            "| `derived_minus` | `LC`, `ANC_ALLELE` | `HC`, no filter |",
+        ],
+    );
+    assert_page_states(
+        "plugins/loftee.md",
+        &["`loftee_anc_allele_reverse_strand_record`, tier 3"],
+    );
+    assert_page_states(
+        "intended-divergences.md",
+        &["[`loftee_anc_allele_reverse_strand_record`](divergences/loftee-anc-allele-reverse-strand-record.md)"],
     );
 }
 
@@ -20224,12 +20251,12 @@ fn the_index_counts_its_entries_outside_the_classes() {
         .lines()
         .filter(|line| line.starts_with("| [`"))
         .count();
-    assert_eq!(rows, 306, "entry rows of docs/intended-divergences.md");
+    assert_eq!(rows, 307, "entry rows of docs/intended-divergences.md");
     assert_page_states(
         "intended-divergences.md",
         &[
-            "Two hundred and ninety differences lie outside every class",
-            "Each of the two hundred and ninety [differences outside the classes]",
+            "Two hundred and ninety-one differences lie outside every class",
+            "Each of the two hundred and ninety-one [differences outside the classes]",
         ],
     );
 }

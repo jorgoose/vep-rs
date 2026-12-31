@@ -62,6 +62,7 @@
   - [LoFTEE](plugins/loftee.md)
     - [LoFTEE on GRCh37](plugins/loftee-grch37.md)
     - [LoFTEE on GRCh37: a GERP walk across a whole exon without the conservation database](divergences/loftee-gerp-walk-without-the-conservation-database.md)
+    - [LoFTEE's ancestral-allele filter on a record given on the reverse strand](divergences/loftee-anc-allele-reverse-strand-record.md)
     - [LoFTEE's `NAGNAG_SITE` flag on an acceptor shared by transcripts on both strands](divergences/loftee-nagnag-site-first-transcript-strand.md)
   - [Flat-file plugins](plugins/flat-file.md)
     - [A GWAS record's match that depends on the record before it at the same site](divergences/gwas-shared-site-previous-record-reference.md)

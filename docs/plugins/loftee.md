@@ -159,10 +159,10 @@ from it. None is a filter, so none changes the `HC` or `LC` call.
 
 ## Where LoFTEE differs from Ensembl VEP's LoF plugin
 
-Six behaviours of the LoF plugin Ensembl VEP 116.3 runs for LoFTEE, the
+Seven behaviours of the LoF plugin Ensembl VEP 116.3 runs for LoFTEE, the
 `grch38` branch, are not reproduced. Each is a documented class whose section
 names the rows a comparison sets aside. The format comparator codes those of
-sections 1, 4, 5 and 6 and no tool the other two. No committed corpus row falls
+sections 1, 4, 5 and 6 and no tool the other three. No committed corpus row falls
 under any, as [Intended divergences from Ensembl
 VEP](../intended-divergences.md) lists them. Its [How to read the
 counts](../intended-divergences.md#how-to-read-the-counts) defines the format
@@ -174,10 +174,9 @@ against the GRCh38 LoFTEE golden corpus's cache, reference and data files
 (`tests/golden/116/GRCh38-plugin-loftee/`).
 
 Each class carries its tier under the rule of [Intended divergences from Ensembl
-VEP](../intended-divergences.md). Tier 1 is a shape the chromosome 21
-cuts carry with no flag. Tier 2 is one that needs a flag or plugin on ordinary
-data. Tier 3 is one ordinary data does not carry. The counts are over the cuts'
-15,646,481 records, the 152 golden corpora and their 511 flag sets.
+VEP](../intended-divergences.md#differences-outside-the-classes). The counts are
+over the cuts' 15,646,481 records, the 152 golden corpora and their 511 flag
+sets.
 
 ### 1. The GC-to-GT donor filter judged by a record's first alternate allele
 
@@ -581,6 +580,13 @@ to each row's own transcript.
 no committed cache holds such a base. [Its
 page](../divergences/loftee-nagnag-site-first-transcript-strand.md) gives a
 fabricated record, both engines' rows and the comparator's rule.
+
+### 7. The ancestral allele of a record given on the reverse strand
+
+Ensembl VEP's LoF plugin compares the allele as the record writes it with the
+forward-strand ancestral base; vep-rs compares its complement.
+`loftee_anc_allele_reverse_strand_record`, tier 3, has [its own
+page](../divergences/loftee-anc-allele-reverse-strand-record.md).
 
 ## Where next
 
