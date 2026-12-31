@@ -1421,6 +1421,27 @@ fn hgvsg_exclusion_is_documented() {
     );
 }
 
+/// `hgvsg`: Ensembl VEP trims the alleles of a multi-allelic record written on
+/// the reverse strand before it complements them (VariationFeature.pm:1970) and
+/// names other bases than the record changes, where vep-rs writes the notation
+/// of the record's forward-strand spelling. Row test: `tests/hgvsg.rs`.
+#[test]
+fn hgvsg_reverse_strand_trim_divergence_is_documented() {
+    assert_page_states(
+        "divergences/hgvsg-reverse-strand-multi-allelic-trim.md",
+        &[
+            "`trim_sequences` is called with the alleles as written and the span on the \
+             chromosome, and without its strand argument",
+            "vep-rs reverse-complements the alleles first and trims them afterwards, so each \
+             trimmed base leaves the end of the span it stands at",
+            "| `AT` deleted | `21:g.42391055_42391056del` | `21:g.42391057_42391058del` |",
+            "| `C` inserted after `AT` | `21:g.42391056_42391057insC` | \
+             `21:g.42391055_42391056insC` |",
+            "| `A` to `C` | `21:g.42391055delinsCTG` | `21:g.42391056_42391057insCT` |",
+        ],
+    );
+}
+
 /// `allele_number`: an alternate prints the number of its place in the record,
 /// where Ensembl VEP counts the alleles left once a repeated allele and an
 /// allele equal to the reference are dropped (VariationFeatureOverlap.pm:463,
@@ -8004,8 +8025,8 @@ fn hash_line_after_chrom_exclusion_is_documented() {
     assert_page_states(
         "intended-divergences.md",
         &[
-            "Two hundred and ninety differences lie outside every class",
-            "Each of the two hundred and ninety [differences outside the classes]",
+            "Two hundred and ninety-one differences lie outside every class",
+            "Each of the two hundred and ninety-one [differences outside the classes]",
             "Ensembl VEP takes a VCF header's last single-`#` line as its column line, so a `#` \
              line after the `#CHROM` line leaves its sample list empty: `--individual all` writes \
              no row, a list is refused, `--individual_zyg` writes no `ZYG`, and the VCF output \
@@ -14132,8 +14153,8 @@ fn plugin_cols_names_matched_exactly_class_is_documented() {
     assert_page_states(
         "intended-divergences.md",
         &[
-            "Two hundred and ninety differences lie outside every class",
-            "Each of the two hundred and ninety [differences outside the classes]",
+            "Two hundred and ninety-one differences lie outside every class",
+            "Each of the two hundred and ninety-one [differences outside the classes]",
             "so a name holding a regular-expression metacharacter (`gwasGeneI.`) passes the test \
              and heads a column, named by the pattern's text, whose every value is undefined; \
              vep-rs matches the name to the column names exactly and refuses one the header lacks, \
@@ -20224,12 +20245,12 @@ fn the_index_counts_its_entries_outside_the_classes() {
         .lines()
         .filter(|line| line.starts_with("| [`"))
         .count();
-    assert_eq!(rows, 306, "entry rows of docs/intended-divergences.md");
+    assert_eq!(rows, 307, "entry rows of docs/intended-divergences.md");
     assert_page_states(
         "intended-divergences.md",
         &[
-            "Two hundred and ninety differences lie outside every class",
-            "Each of the two hundred and ninety [differences outside the classes]",
+            "Two hundred and ninety-one differences lie outside every class",
+            "Each of the two hundred and ninety-one [differences outside the classes]",
         ],
     );
 }

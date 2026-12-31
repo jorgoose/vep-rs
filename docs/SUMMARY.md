@@ -168,6 +168,7 @@
     - [The HGVSc of a duplication on a reference FASTA that ends inside the transcript](divergences/hgvs-dup-read-as-insertion-past-the-fasta-end.md)
     - [The 3' shift of an indel within 1,000 bases of a sequence region's edge](divergences/hgvs-shift-near-sequence-edge.md)
     - [HGVSg on a record whose ALT list repeats an allele or names the reference](divergences/hgvsg-allele-lookup.md)
+    - [HGVSg on a multi-allelic record written on the reverse strand](divergences/hgvsg-reverse-strand-multi-allelic-trim.md)
     - [`--hgvsg_use_accession` in an offline run](divergences/hgvsg-use-accession-offline.md)
     - [The stop count of a frameshift after a stop codon inside the coding sequence](divergences/hgvsp-frameshift-count-past-a-stop-read-as-a-residue.md)
     - [The HGVSp of a frameshift that changes no residue](divergences/hgvsp-frameshift-with-no-changed-residue.md)

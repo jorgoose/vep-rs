@@ -1,0 +1,55 @@
+entry = "hgvsg_reverse_strand_multi_allelic_trim"
+page = "docs/divergences/hgvsg-reverse-strand-multi-allelic-trim.md"
+verified_against = "116.3"
+image = "ensemblorg/ensembl-vep@sha256:2a46b0ba4ac544a87136aad92af92050ccbbf09098c1ce306d7e88ef7ed19aa3"
+input_class = "unobserved"
+input_class_basis = "well-formed under the Ensembl VEP documentation, \"Data formats\", Default Ensembl VEP input, whose strand column is + (forward) or - (reverse); not seen in the measured datasets"
+notes = "One record written on each strand over ATG at 21:42391055-42391057: the deletion of AT, the insertion of C between T and G, and the substitution of A by C. The rows of the forward-strand spelling agree between the engines. The models come from the corpus GTF, which HGVSg does not read."
+
+[input]
+format = "ensembl"
+text = """
+21	42391055	42391057	ATG/G/ATCG/CTG	+	forward
+21	42391055	42391057	CAT/C/CGAT/CAG	-	reverse
+"""
+
+[cache]
+species = "homo_sapiens"
+assembly = "GRCh38"
+json_cache = "tests/golden/116/GRCh38-gtf-builder/json_cache"
+gxf = "{corpus}/chr21_genes.gtf.gz"
+gxf_kind = "gtf"
+fasta = "tests/golden/116/GRCh38-gtf-builder/reference.fa.gz"
+
+[run]
+flags = ["--hgvsg", "--transcript_version"]
+
+[compare]
+kind = "rows"
+where = { feature = "ENST00000398405.6" }
+columns = ["Uploaded_variation", "Allele", "HGVSg"]
+
+[expected]
+ensembl_vep = [
+    "forward | ATCG | 21:g.42391056_42391057insC",
+    "forward | CTG | 21:g.42391055delinsCTG",
+    "forward | G | 21:g.42391055_42391056del",
+    "reverse | C | 21:g.42391057_42391058del",
+    "reverse | CAG | 21:g.42391056_42391057insCT",
+    "reverse | CGAT | 21:g.42391055_42391056insC",
+]
+vep_rs = [
+    "forward | ATCG | 21:g.42391056_42391057insC",
+    "forward | CTG | 21:g.42391055delinsCTG",
+    "forward | G | 21:g.42391055_42391056del",
+    "reverse | C | 21:g.42391055_42391056del",
+    "reverse | CAG | 21:g.42391055delinsCTG",
+    "reverse | CGAT | 21:g.42391056_42391057insC",
+]
+
+[implementation]
+code = ["crates/vep-effects/src/hgvsg.rs::hgvs_genomic"]
+tests = [
+    "crates/vep-cli/tests/hgvsg.rs::a_multi_allelic_record_prints_one_hgvsg_per_allele_whichever_strand_it_is_written_on",
+    "crates/vep-effects/src/hgvsg.rs::tests::hgvsg_multi_allelic_trims_per_allele",
+]

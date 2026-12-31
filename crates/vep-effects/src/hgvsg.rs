@@ -271,16 +271,28 @@ fn hgvs_genomic(
         return None;
     }
 
+    // Alleles written on the reverse strand are read on the slice's (1947-1955,
+    // 1997, 2010), before the per-allele trim, so each trimmed base leaves the end
+    // of the span it stands at; Ensembl VEP trims them as written (1970) and moves
+    // the wrong end.
+    let oriented = |bases: &[u8]| {
+        if reverse {
+            reverse_complement(bases)
+        } else {
+            bases.to_vec()
+        }
+    };
     let flank = flank_sequence(fasta, chr, allele_string, start, end)?;
-    let mut ref_allele = original_ref.to_vec();
-    let mut allele = alt.as_bytes().to_vec();
+    let mut ref_allele = oriented(original_ref);
+    let written_allele = oriented(alt.as_bytes());
+    let mut allele = written_allele.clone();
     let mut ref_start = flank.ref_start;
     let mut ref_end = flank.ref_end;
     let mut chr_start = start as i64;
     let mut chr_end = end as i64;
 
     if is_multi_allelic {
-        let trimmed = trim_sequences(original_ref, alt.as_bytes(), chr_start, chr_end);
+        let trimmed = trim_sequences(&ref_allele, &allele, chr_start, chr_end);
         ref_allele = if trimmed.reference.is_empty() {
             b"-".to_vec()
         } else {
@@ -297,32 +309,24 @@ fn hgvs_genomic(
         chr_end = trimmed.end;
     }
 
-    // Alleles written on the reverse strand are read on the slice's (1947-1955,
-    // 1997, 2010); an unshifted one then tests the duplication against the bases
-    // before the site first (`lookup_order`, 2011). The unshifted arm describes
-    // the allele as the record writes it, at the trimmed span: `check_allele` is
-    // taken at 1946, before the per-allele trim, and only the shift arm replaces
-    // it (2006), so a multi-allelic allele that trims to a substitution is written
-    // as a deletion-insertion of its written bases.
-    let oriented = |bases: &[u8]| {
-        if reverse {
-            reverse_complement(bases)
-        } else {
-            bases.to_vec()
-        }
-    };
+    // An unshifted allele given on the reverse strand tests the duplication
+    // against the bases before the site first (`lookup_order`, 2011). The
+    // unshifted arm describes the allele as the record writes it, at the trimmed
+    // span: `check_allele` is taken at 1946, before the per-allele trim, and only
+    // the shift arm replaces it (2006), so a multi-allelic allele that trims to a
+    // substitution is written as a deletion-insertion of its written bases.
     let downstream = perl_substr(&flank.seq, ref_end, usize::MAX).unwrap_or_default();
     let (check_allele, offset, lookup_order) = match allele_class(&ref_allele, &allele) {
         AlleleClass::Deletion if shift => {
-            let (_, moved) = get_3prime_seq_offset(&oriented(&ref_allele), downstream);
+            let (_, moved) = get_3prime_seq_offset(&ref_allele, downstream);
             (b"-".to_vec(), moved as i64, 1)
         }
         AlleleClass::Insertion if shift => {
-            let (shifted_allele, moved) = get_3prime_seq_offset(&oriented(&allele), downstream);
+            let (shifted_allele, moved) = get_3prime_seq_offset(&allele, downstream);
             (shifted_allele, moved as i64, 1)
         }
         AlleleClass::Deletion | AlleleClass::Insertion | AlleleClass::Other => {
-            (oriented(alt.as_bytes()), 0, if reverse { -1 } else { 1 })
+            (written_allele, 0, if reverse { -1 } else { 1 })
         }
     };
 
@@ -871,7 +875,9 @@ mod tests {
     /// for `T`; `21 650 ACG A,ATG` (`CG/-/TG` at 651-652) `21:g.651_652del` and
     /// `21:g.651delinsTG`; `21 150 CG CA,CT` (no shared base is chopped without an
     /// indel) `21:g.151delinsCA` and `21:g.151delinsCT`; `21 199 TGAT TAAT,T`
-    /// (`GAT/AAT/-` at 200-202) `21:g.200delinsAAT` and `21:g.200_202del`.
+    /// (`GAT/AAT/-` at 200-202) `21:g.200delinsAAT` and `21:g.200_202del`. Each
+    /// record written on the reverse strand names the same changes, where Ensembl
+    /// VEP trims the alleles as written (1970) and moves the other end.
     #[test]
     fn hgvsg_multi_allelic_trims_per_allele() {
         let (_dir, fasta) = test_fasta();
@@ -907,16 +913,27 @@ mod tests {
             ),
         ];
         for &(record, start, end, reference, alleles) in records {
-            let record: Arc<str> = record.into();
-            for (index, &(alt, expected)) in alleles.iter().enumerate() {
-                let mut v = variant("21", start, end, reference, alt);
-                v.allele_index = index;
-                v.record_allele_string_multi = Some(Arc::clone(&record));
-                assert_eq!(
-                    hgvsg_of(&mut v, &config).as_deref(),
-                    Some(expected),
-                    "{record} allele {alt}"
-                );
+            for strand in [Strand::Forward, Strand::Reverse] {
+                let written = |allele: &str| match strand {
+                    Strand::Forward => allele.to_string(),
+                    Strand::Reverse => {
+                        String::from_utf8(reverse_complement(allele.as_bytes())).unwrap()
+                    }
+                };
+                let record: Vec<String> = record.split('/').map(written).collect();
+                let record: Arc<str> = record.join("/").into();
+                for (index, &(alt, expected)) in alleles.iter().enumerate() {
+                    let alt = written(alt);
+                    let mut v = variant("21", start, end, &written(reference), &alt);
+                    v.strand = strand;
+                    v.allele_index = index;
+                    v.record_allele_string_multi = Some(Arc::clone(&record));
+                    assert_eq!(
+                        hgvsg_of(&mut v, &config).as_deref(),
+                        Some(expected),
+                        "{record} allele {alt}"
+                    );
+                }
             }
         }
     }

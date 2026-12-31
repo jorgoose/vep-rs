@@ -5,8 +5,9 @@
 //! and the HGVSg strings Ensembl VEP 116.3 writes on the GRCh37 golden corpus's
 //! reference, for records of the corpus and for multi-allelic records built on
 //! it, in every output format; the name `--hgvsg_use_accession` prints for
-//! three spellings of one chromosome and for an unplaced scaffold; and the
-//! accession the `--ga4gh_vrs` object names beside it.
+//! three spellings of one chromosome and for an unplaced scaffold; the
+//! accession the `--ga4gh_vrs` object names beside it; and the strings of a
+//! multi-allelic record written on either strand.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -993,5 +994,74 @@ fn ga4gh_vrs_object_names_the_accession_the_hgvsg_names() {
                 "{earlier}: {extra}"
             );
         }
+    }
+}
+
+/// A multi-allelic record names the bases it changes whichever strand it is
+/// written on. The reference reads `ATG` at 21:42391055-42391057: the deletion
+/// of `AT`, the insertion of `C` after it and the substitution of `A` by `C`
+/// print one notation each in both spellings, with `--minimal` and without.
+/// Ensembl VEP 116.3 writes these for the forward spelling and
+/// `21:g.42391057_42391058del`, `21:g.42391055_42391056insC` and
+/// `21:g.42391056_42391057insCT` for the reverse one, trimming its alleles as
+/// written (VariationFeature.pm:1970).
+#[test]
+fn a_multi_allelic_record_prints_one_hgvsg_per_allele_whichever_strand_it_is_written_on() {
+    let corpus = corpus("GRCh38-gtf-builder");
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.txt");
+    std::fs::write(
+        &input,
+        "21\t42391055\t42391057\tATG/G/ATCG/CTG\t+\tforward\n\
+         21\t42391055\t42391057\tCAT/C/CGAT/CAG\t-\treverse\n",
+    )
+    .unwrap();
+    let output = dir.path().join("out.txt");
+    for extra in [&[][..], &["--minimal"]] {
+        let result = common::isolated_vep(dir.path())
+            .arg("-i")
+            .arg(&input)
+            .arg("-o")
+            .arg(&output)
+            .arg("--json_cache")
+            .arg(corpus.join("json_cache"))
+            .arg("--fasta")
+            .arg(corpus.join("reference.fa.gz"))
+            .args(["--offline", "--assembly", "GRCh38", "--format", "ensembl"])
+            .args(["--hgvsg", "--allele_number"])
+            .args(["--force_overwrite", "--no_stats", "--quiet"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{extra:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let text = std::fs::read_to_string(&output).unwrap();
+        let printed: BTreeSet<(&str, &str, &str)> = text
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|row| {
+                let value = |key: &str| {
+                    row.split(['\t', ';'])
+                        .find_map(|item| item.strip_prefix(key))
+                        .unwrap_or_else(|| panic!("{extra:?}: no {key} on {row}"))
+                };
+                let (id, _) = row.split_once('\t').unwrap();
+                (id, value("ALLELE_NUM="), value("HGVSg="))
+            })
+            .collect();
+        let expected = BTreeSet::from(["forward", "reverse"].map(|id| {
+            [
+                (id, "1", "21:g.42391055_42391056del"),
+                (id, "2", "21:g.42391056_42391057insC"),
+                (id, "3", "21:g.42391055delinsCTG"),
+            ]
+        }))
+        .into_iter()
+        .flatten()
+        .collect();
+        assert_eq!(printed, expected, "{extra:?}");
     }
 }

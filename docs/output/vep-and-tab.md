@@ -268,7 +268,7 @@ The site table is built from the run's own transcript set, so `--gencode_basic` 
 
 ### HGVSg
 
-Under `--hgvsg` every row of a sequence variant, intergenic rows included, carries its own allele's HGVS genomic notation, as Ensembl VEP's `hgvs_genomic` writes it ([one exception](../divergences/hgvsg-allele-lookup.md)). It names the chromosome as the input does, numbers with `g.` (`m.` on the mitochondrial chromosome) and reads the reference bases from the FASTA the flag needs.
+Under `--hgvsg` every row of a sequence variant, intergenic rows included, carries its own allele's HGVS genomic notation, as Ensembl VEP's `hgvs_genomic` writes it (exceptions: [repeated](../divergences/hgvsg-allele-lookup.md), [reverse-strand](../divergences/hgvsg-reverse-strand-multi-allelic-trim.md) alleles). It names the chromosome as the input does, numbers with `g.` (`m.` on the mitochondrial chromosome) and reads the reference bases from the FASTA the flag needs.
 
 An insertion or deletion moves 3' along the chromosome over the reference bases that repeat it, 100 at most, or 50 more than the length of a record's allele over 50 bases. An insertion repeating the bases beside it is a duplication (`21:g.46925315_46925323dup` for `21 46925297 C CCCCCCTGGG`). A same-length reverse complement is an inversion. Any other change is clipped to the bases that differ (`21:g.34775851T>C` for `21 34775850 ATG ACG`).
 
