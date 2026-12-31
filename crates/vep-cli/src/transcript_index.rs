@@ -264,7 +264,9 @@ impl TranscriptBinIndex {
         upstream_distance: u64,
         downstream_distance: u64,
     ) -> Self {
-        let transcripts: Vec<Arc<Transcript>> = transcripts.into_iter().map(Arc::new).collect();
+        // The transcripts move to allocations of their own in parallel, in the
+        // order given.
+        let transcripts: Vec<Arc<Transcript>> = transcripts.into_par_iter().map(Arc::new).collect();
         let mut bins: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
         for (idx, tx) in transcripts.iter().enumerate() {
             let (start, end) = extended_region(tx, upstream_distance, downstream_distance);
@@ -1974,6 +1976,27 @@ mod tests {
                 .transcripts()
                 .iter()
                 .any(|held| std::ptr::eq(held, handle)));
+        }
+    }
+
+    /// An index holds its transcripts in the order they were given, and a walk
+    /// passes those of one bin in that order, whatever the number of workers
+    /// that moved them.
+    #[test]
+    fn an_index_built_on_several_workers_keeps_the_transcripts_order() {
+        let given: Vec<Transcript> = (0..5_000)
+            .map(|i| mk_tx(&format!("tx{i}"), 1_000, 2_000, Strand::Forward))
+            .collect();
+        let expected: Vec<Arc<str>> = given.iter().map(|tx| tx.stable_id.clone()).collect();
+        for workers in [1, 2, 8] {
+            let idx = rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(|| TranscriptIndex::new(given.clone(), 0, 0));
+            let mut walked: Vec<Arc<str>> = Vec::new();
+            idx.for_each_overlapping(1_500, 1_500, |tx| walked.push(tx.stable_id.clone()));
+            assert!(walked == expected, "order differs on {workers} workers");
         }
     }
 

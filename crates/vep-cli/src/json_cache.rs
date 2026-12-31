@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use rayon::prelude::*;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Deserialize;
 use tracing::info;
 
@@ -1810,7 +1810,8 @@ fn hold_transcripts_to_their_region_files(
     transcripts: &mut [Transcript],
     read_from: Vec<Vec<Option<(u64, u64)>>>,
 ) {
-    let mut holders: HashMap<Arc<str>, u32> = HashMap::new();
+    let mut holders: FxHashMap<Arc<str>, u32> = FxHashMap::default();
+    holders.reserve(transcripts.len());
     for transcript in transcripts.iter() {
         *holders.entry(transcript.stable_id.clone()).or_default() += 1;
     }
@@ -2228,9 +2229,9 @@ pub(crate) fn with_completed_stop_codon_paired(
 /// id. Rank 0 stays the mark of a transcript no loader ranked, which the
 /// writers order by its key instead.
 pub(crate) fn assign_id_ranks(transcripts: &mut [Transcript]) {
-    let keys: Vec<String> = transcripts.iter().map(perl_transcript_key).collect();
+    let keys: Vec<String> = transcripts.par_iter().map(perl_transcript_key).collect();
     let mut by_key: Vec<usize> = (0..transcripts.len()).collect();
-    by_key.sort_by(|&a, &b| keys[a].cmp(&keys[b]));
+    by_key.par_sort_by(|&a, &b| keys[a].cmp(&keys[b]));
     let mut rank = 1u32;
     let mut previous: Option<&str> = None;
     for i in by_key {
@@ -3229,6 +3230,45 @@ mod tests {
         );
         assert_eq!(summed.warning("gencode_primary"), None);
         assert_eq!(GencodeTally::default().warning("gencode_basic"), None);
+    }
+
+    /// Transcripts enough to be ranked on several workers rank as a sequential
+    /// sort of their keys ranks them, whatever the number of workers, those
+    /// sharing a key sharing its rank.
+    #[test]
+    fn a_large_chromosomes_ranks_are_a_sequential_sorts() {
+        let transcripts: Vec<Transcript> = (0..20_000u64)
+            .map(|i| {
+                let mut transcript = Transcript::default();
+                transcript.stable_id = format!("ENST{}", i * 7_919 % 5_003).into();
+                transcript.db_id = Some(i % 3);
+                transcript
+            })
+            .collect();
+        let mut keys: Vec<String> = transcripts.iter().map(perl_transcript_key).collect();
+        keys.sort();
+        keys.dedup();
+        assert!(
+            keys.len() < transcripts.len(),
+            "some transcripts share a key"
+        );
+        let expected: Vec<u32> = transcripts
+            .iter()
+            .map(|transcript| {
+                let place = keys.binary_search(&perl_transcript_key(transcript));
+                place.unwrap() as u32 + 1
+            })
+            .collect();
+        for workers in [1, 2, 8] {
+            let mut ranked = transcripts.clone();
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(|| assign_id_ranks(&mut ranked));
+            let ranks: Vec<u32> = ranked.iter().map(|transcript| transcript.id_rank).collect();
+            assert!(ranks == expected, "ranks differ on {workers} workers");
+        }
     }
 
     /// `id_rank` orders a chromosome's transcripts as Ensembl VEP's transcript
