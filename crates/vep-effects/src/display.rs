@@ -327,17 +327,71 @@ fn last_end(segs: &[Segment]) -> Option<i64> {
     segs.last().filter(|s| !s.is_gap()).map(Segment::end)
 }
 
+/// The text of a position or number column, written from its last byte to its
+/// first, so each number's digits land in place as they are divided off.
+struct ColumnText {
+    /// Room for three 64-bit integers with their signs and two separators.
+    bytes: [u8; 64],
+    start: usize,
+}
+
+impl ColumnText {
+    fn new() -> Self {
+        ColumnText {
+            bytes: [0; 64],
+            start: 64,
+        }
+    }
+
+    fn prepend(&mut self, byte: u8) {
+        self.start -= 1;
+        self.bytes[self.start] = byte;
+    }
+
+    fn prepend_integer(&mut self, value: i64) {
+        let mut rest = value.unsigned_abs();
+        loop {
+            self.prepend(b'0' + (rest % 10) as u8);
+            rest /= 10;
+            if rest == 0 {
+                break;
+            }
+        }
+        if value < 0 {
+            self.prepend(b'-');
+        }
+    }
+
+    /// One end of a range: its coordinate, or `?` where it is undefined.
+    fn prepend_end(&mut self, end: Option<i64>) {
+        match end {
+            Some(coordinate) => self.prepend_integer(coordinate),
+            None => self.prepend(b'?'),
+        }
+    }
+
+    fn into_string(self) -> String {
+        std::str::from_utf8(&self.bytes[self.start..])
+            .expect("digits and separators are ASCII")
+            .to_owned()
+    }
+}
+
 /// `Utils::format_coords`: `start-end`, a single value when equal, the two
 /// swapped when start exceeds end, `?` for an undefined end, `-` for neither.
 pub(crate) fn format_coords(start: Option<i64>, end: Option<i64>) -> String {
-    match (start, end) {
-        (Some(s), Some(e)) if s > e => format!("{e}-{s}"),
-        (Some(s), Some(e)) if s == e => s.to_string(),
-        (Some(s), Some(e)) => format!("{s}-{e}"),
-        (Some(s), None) => format!("{s}-?"),
-        (None, Some(e)) => format!("?-{e}"),
-        (None, None) => "-".to_string(),
+    let (first, last) = match (start, end) {
+        (None, None) => return "-".to_string(),
+        (Some(s), Some(e)) if s > e => (end, start),
+        _ => (start, end),
+    };
+    let mut text = ColumnText::new();
+    text.prepend_end(last);
+    if first != last {
+        text.prepend(b'-');
+        text.prepend_end(first);
     }
+    text.into_string()
 }
 
 /// `format_coords` as a column value: `None` where it would print `-`.
@@ -375,25 +429,40 @@ fn overlaps_an_exon(transcript: &Transcript, min_vf: i64, max_vf: i64) -> bool {
     })
 }
 
-/// `a-b/total` for the 1-based ordinals of the features that `fetched` admits
-/// and the placed span strictly overlaps, or `None` when there is none.
+/// `a-b/total` for the 1-based ordinals of the features that the span
+/// `fetched` overlaps once each is stretched by `reach` bases and the span
+/// `placed` strictly overlaps, or `None` when there is none.
 fn number_string(
     features: &[(i64, i64)],
-    fetched: impl Fn(i64, i64) -> bool,
+    fetched: (i64, i64),
+    reach: i64,
     placed: (i64, i64),
 ) -> Option<String> {
-    let mut numbers = features
-        .iter()
-        .enumerate()
-        .filter(|(_, (s, e))| fetched(*s, *e) && overlap(placed.0, placed.1, *s, *e))
-        .map(|(i, _)| i + 1);
-    let first = numbers.next()?;
-    let last = numbers.next_back().unwrap_or(first);
-    Some(if first == last {
-        format!("{first}/{}", features.len())
-    } else {
-        format!("{first}-{last}/{}", features.len())
-    })
+    // Both overlaps at once: the later of the two starts and the earlier of
+    // the two ends bound every feature that passes the two tests.
+    let from = placed.0.max(fetched.0 - reach);
+    let to = placed.1.min(fetched.1 + reach);
+    let (mut first, mut last) = (0, 0);
+    for (number, &(start, end)) in (1..).zip(features) {
+        if start <= to && end >= from {
+            if first == 0 {
+                first = number;
+            }
+            last = number;
+        }
+    }
+    if first == 0 {
+        return None;
+    }
+    let mut text = ColumnText::new();
+    text.prepend_integer(features.len() as i64);
+    text.prepend(b'/');
+    text.prepend_integer(last);
+    if first != last {
+        text.prepend(b'-');
+        text.prepend_integer(first);
+    }
+    Some(text.into_string())
 }
 
 /// `EXON` and `INTRON` of a row as VEP prints them with `--numbers`
@@ -430,16 +499,9 @@ pub(crate) fn exon_intron_numbers(
     let stretch = exon_stretch(transcript);
     let placed = (placed.start as i64, placed.end as i64);
     let ordinals = transcript.feature_ordinals();
-    let exon = number_string(
-        &ordinals.exons,
-        |s, e| overlap(min_vf, max_vf, s - stretch, e + stretch),
-        placed,
-    );
-    let intron = number_string(
-        &ordinals.introns,
-        |s, e| overlap(min_vf, max_vf, s - 3, e + 3),
-        placed,
-    );
+    let fetched = (min_vf, max_vf);
+    let exon = number_string(&ordinals.exons, fetched, stretch, placed);
+    let intron = number_string(&ordinals.introns, fetched, 3, placed);
     (exon, intron)
 }
 
@@ -1709,6 +1771,67 @@ mod tests {
         );
     }
 
+    /// On a reverse-strand transcript the first exon is the one of the highest
+    /// coordinates, and a span over ten exons or more prints every digit of its
+    /// ordinals.
+    #[test]
+    fn exon_and_intron_numbers_count_from_the_five_prime_end() {
+        let mut tx = forward_transcript();
+        tx.strand = vep_core::coordinate::Strand::Reverse;
+        tx.end = 12_099;
+        tx.introns.clear();
+        tx.exons = (1..=12)
+            .map(|i| Exon {
+                start: i * 1000,
+                end: i * 1000 + 99,
+                rank: 13 - i as u32,
+                phase: -1,
+                end_phase: -1,
+            })
+            .collect();
+        let last_intron = snv(1500, "A", "G");
+        assert_eq!(
+            exon_intron_numbers(&last_intron, &last_intron, &tx),
+            (None, Some("11/11".to_string()))
+        );
+        let over_ten_exons = deletion(1050, 10_050, "A");
+        assert_eq!(
+            exon_intron_numbers(&over_ten_exons, &over_ten_exons, &tx),
+            (Some("3-12/12".to_string()), Some("3-11/11".to_string()))
+        );
+    }
+
+    /// Abutting exons are parted by an empty intron, which a deletion over the
+    /// junction overlaps and an insertion at it does not; a one-base intron is
+    /// numbered for the variant on its base alone.
+    #[test]
+    fn exon_and_intron_numbers_count_empty_and_one_base_introns() {
+        let mut tx = forward_transcript();
+        tx.introns.clear();
+        tx.exons = [(1000, 1199), (1200, 1399), (1401, 1999)]
+            .into_iter()
+            .zip(1..)
+            .map(|((start, end), rank)| Exon {
+                start,
+                end,
+                rank,
+                phase: -1,
+                end_phase: -1,
+            })
+            .collect();
+        let numbers = |variant: InputVariant| exon_intron_numbers(&variant, &variant, &tx);
+        assert_eq!(
+            numbers(deletion(1199, 1200, "AA")),
+            (Some("1-2/3".to_string()), Some("1/2".to_string()))
+        );
+        assert_eq!(numbers(insertion(1199, "T")), (None, None));
+        assert_eq!(
+            numbers(snv(1400, "A", "G")),
+            (None, Some("2/2".to_string()))
+        );
+        assert_eq!(numbers(insertion(1400, "T")), (None, None));
+    }
+
     /// Under `--shift_3prime 1` the fetch runs at the shifted span and the
     /// numbering at the placed span: a deletion placed at the last base of exon
     /// 1 and shifted two bases into intron 1 fetches the intron alone, which the
@@ -1730,6 +1853,16 @@ mod tests {
             exon_intron_numbers(&deletion(2001, 2001, "A"), &deletion(1999, 1999, "A"), &tx),
             (None, None)
         );
+        // Shifted from intron 1 into exon 1, the intron is fetched within three
+        // bases of its start and no further.
+        assert_eq!(
+            exon_intron_numbers(&deletion(1197, 1197, "A"), &deletion(1201, 1201, "A"), &tx),
+            (None, Some("1/2".to_string()))
+        );
+        assert_eq!(
+            exon_intron_numbers(&deletion(1196, 1196, "A"), &deletion(1201, 1201, "A"), &tx),
+            (None, None)
+        );
     }
 
     #[test]
@@ -1740,6 +1873,11 @@ mod tests {
         assert_eq!(format_coords(Some(4), None), "4-?");
         assert_eq!(format_coords(None, Some(4)), "?-4");
         assert_eq!(format_coords(None, None), "-");
+        assert_eq!(format_coords(Some(0), Some(-12)), "-12-0");
+        assert_eq!(
+            format_coords(Some(i64::MIN), Some(i64::MAX)),
+            "-9223372036854775808-9223372036854775807"
+        );
     }
 
     #[test]
