@@ -1034,6 +1034,15 @@ fn place_across_origin(jt: &mut JsonTranscript) -> Result<Option<u64>, String> {
     Ok(Some(length))
 }
 
+/// `items` in a vector that holds them and no more. Collecting a parsed
+/// vector's own iterator would keep that vector's allocation, which grew by
+/// doubling, for as long as the transcript lives.
+fn exactly<T>(items: impl ExactSizeIterator<Item = T>) -> Vec<T> {
+    let mut held = Vec::with_capacity(items.len());
+    held.extend(items);
+    held
+}
+
 /// The loaded transcript, or the reason a record's value cannot be represented.
 /// `codes` shares one allocation among the attributes of a shard carrying the
 /// same code.
@@ -1048,12 +1057,12 @@ fn convert_transcript(
     let chr = jt.chr.unwrap_or_else(|| chr_override.to_string());
 
     let exon_ids = exon_ids_in_rank_order(&jt.exons);
-    let exons: Vec<Exon> = jt
-        .exons
-        .into_iter()
-        .enumerate()
-        .map(|(i, e)| convert_exon(e, (i + 1) as u32))
-        .collect();
+    let exons: Vec<Exon> = exactly(
+        jt.exons
+            .into_iter()
+            .enumerate()
+            .map(|(i, e)| convert_exon(e, (i + 1) as u32)),
+    );
 
     let (coding_region_start, coding_region_end) = if let Some(ref vefc) = jt.vefc {
         if let Some(ref mapper) = vefc.mapper {
@@ -1074,14 +1083,10 @@ fn convert_transcript(
         seq: t.seq,
     });
 
-    let attributes: Vec<Attribute> = jt
-        .attributes
-        .into_iter()
-        .map(|a| Attribute {
-            code: codes.intern(a.code),
-            value: a.value,
-        })
-        .collect();
+    let attributes: Vec<Attribute> = exactly(jt.attributes.into_iter().map(|a| Attribute {
+        code: codes.intern(a.code),
+        value: a.value,
+    }));
     let flags = derive_flags_from_attributes(&attributes);
 
     // GENCODE set membership is the presence of the attribute, whatever its value:
@@ -1115,12 +1120,12 @@ fn convert_transcript(
     // The transcript-level `introns` field prefers VEFC introns over the
     // exon-derived ones, which are only computed when needed.
     let (vefc, introns) = if let Some(v) = jt.vefc {
-        let vefc_introns: Vec<Intron> = v
-            .introns
-            .into_iter()
-            .enumerate()
-            .map(|(i, intr)| convert_intron(intr, (i + 1) as u32))
-            .collect();
+        let vefc_introns: Vec<Intron> = exactly(
+            v.introns
+                .into_iter()
+                .enumerate()
+                .map(|(i, intr)| convert_intron(intr, (i + 1) as u32)),
+        );
 
         // `sorted_exons` is the exon list in genomic order; a cache that omits
         // it (a pruned fixture) gets the same list from `exons`.
@@ -1132,41 +1137,36 @@ fn convert_transcript(
             }
             derived
         } else {
-            v.sorted_exons
-                .into_iter()
-                .enumerate()
-                .map(|(i, e)| convert_exon(e, (i + 1) as u32))
-                .collect()
+            exactly(
+                v.sorted_exons
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, e)| convert_exon(e, (i + 1) as u32)),
+            )
         };
 
         let mapper = v.mapper.map(|m| TranscriptMapper {
             start_phase: m.start_phase,
             cdna_coding_start: m.cdna_coding_start.unwrap_or(0),
             cdna_coding_end: m.cdna_coding_end.unwrap_or(0),
-            exon_coord_mapper: ExonCoordMapper::new(
-                m.pairs
-                    .into_iter()
-                    .map(|p| MapperPair {
-                        from_start: p.from_start,
-                        from_end: p.from_end,
-                        to_start: p.to_start,
-                        to_end: p.to_end,
-                        ori: p.ori,
-                    })
-                    .collect(),
-            ),
+            exon_coord_mapper: ExonCoordMapper::new(exactly(m.pairs.into_iter().map(|p| {
+                MapperPair {
+                    from_start: p.from_start,
+                    from_end: p.from_end,
+                    to_start: p.to_start,
+                    to_end: p.to_end,
+                    ori: p.ori,
+                }
+            }))),
         });
 
-        let protein_features: Vec<ProteinFeature> = v
-            .protein_features
-            .into_iter()
-            .map(|pf| ProteinFeature {
+        let protein_features: Vec<ProteinFeature> =
+            exactly(v.protein_features.into_iter().map(|pf| ProteinFeature {
                 start: pf.start,
                 end: pf.end,
                 hseqname: pf.hseqname,
                 analysis: pf.analysis,
-            })
-            .collect();
+            }));
 
         let tx_introns = if !vefc_introns.is_empty() {
             vefc_introns.clone()
@@ -1509,6 +1509,41 @@ fn parse_shard_transcripts(
     keep_exon_ids: bool,
     keep_predictions: bool,
 ) -> serde_json::Result<Vec<JsonTranscript>> {
+    let mut transcripts = Vec::new();
+    for_each_shard_transcript(data, keep_exon_ids, keep_predictions, |jt| {
+        transcripts.push(jt);
+    })?;
+    Ok(transcripts)
+}
+
+/// [`parse_shard_transcripts`] handing each transcript of the shard to `f` in
+/// turn: as soon as it is parsed from a bare array, so a caller that converts
+/// it there frees its parse before the next one's. A shard malformed further
+/// on fails after `f` has seen the transcripts before that point.
+fn for_each_shard_transcript(
+    data: &[u8],
+    keep_exon_ids: bool,
+    keep_predictions: bool,
+    mut f: impl FnMut(JsonTranscript),
+) -> serde_json::Result<()> {
+    struct EachTranscript<F>(F);
+    impl<'de, F: FnMut(JsonTranscript)> serde::de::Visitor<'de> for EachTranscript<F> {
+        type Value = ();
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a sequence")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            mut self,
+            mut transcripts: A,
+        ) -> Result<(), A::Error> {
+            while let Some(transcript) = transcripts.next_element()? {
+                (self.0)(transcript);
+            }
+            Ok(())
+        }
+    }
     struct ResetOnExit;
     impl Drop for ResetOnExit {
         fn drop(&mut self) {
@@ -1525,12 +1560,14 @@ fn parse_shard_transcripts(
         .copied();
     if first == Some(b'{') {
         let map: BTreeMap<String, Vec<Option<JsonTranscript>>> = serde_json::from_slice(data)?;
-        return Ok(map
-            .into_values()
+        map.into_values()
             .flat_map(|v| v.into_iter().flatten())
-            .collect());
+            .for_each(f);
+        return Ok(());
     }
-    serde_json::from_slice(data)
+    let mut shard = serde_json::Deserializer::from_slice(data);
+    serde::Deserializer::deserialize_seq(&mut shard, EachTranscript(&mut f))?;
+    shard.end()
 }
 
 /// The identity a loaded transcript is de-duplicated on: its source cache and
@@ -1699,29 +1736,35 @@ pub(crate) fn parse_shards(
         .par_iter()
         .map(|path| -> anyhow::Result<ParsedShard> {
             let data = read_shard(path, manifest)?;
-            let json_transcripts = parse_shard_transcripts(&data, keep_exon_ids, keep_predictions)
-                .with_context(|| format!("Failed to parse {}", path.display()))?;
-            let tally = match gencode_attribute {
-                Some(code) => GencodeTally {
-                    records: json_transcripts.len(),
-                    carriers: json_transcripts
-                        .iter()
-                        .filter(|jt| jt.attributes.iter().any(|attribute| attribute.code == code))
-                        .count(),
-                },
-                None => GencodeTally::default(),
-            };
-            let lowest_start = json_transcripts.iter().map(|jt| jt.start).min();
+            let mut tally = GencodeTally::default();
+            let mut lowest_start: Option<i64> = None;
             let mut codes = AttributeCodes::default();
-            let mut transcripts: Vec<Transcript> = json_transcripts
-                .into_iter()
-                .filter_map(|jt| match set.map(|set| set_admits(set, &jt, chr)) {
-                    Some(Ok(false)) => None,
-                    Some(Err(message)) => Some(Err(message)),
-                    Some(Ok(true)) | None => Some(convert_transcript(jt, chr, &mut codes)),
-                })
-                .collect::<Result<_, String>>()
-                .map_err(|message| CliError::new("cache", message))?;
+            // The first refusal of a record waits for the parse to end, since a
+            // malformed shard is refused as one whatever its records hold.
+            let mut converted: Result<Vec<Transcript>, String> = Ok(Vec::new());
+            for_each_shard_transcript(&data, keep_exon_ids, keep_predictions, |jt| {
+                if let Some(code) = gencode_attribute {
+                    tally.records += 1;
+                    if jt.attributes.iter().any(|attribute| attribute.code == code) {
+                        tally.carriers += 1;
+                    }
+                }
+                lowest_start = Some(lowest_start.map_or(jt.start, |lowest| lowest.min(jt.start)));
+                let Ok(transcripts) = &mut converted else {
+                    return;
+                };
+                let outcome = match set.map(|set| set_admits(set, &jt, chr)) {
+                    Some(Ok(false)) => return,
+                    Some(Err(message)) => Err(message),
+                    Some(Ok(true)) | None => convert_transcript(jt, chr, &mut codes),
+                };
+                match outcome {
+                    Ok(transcript) => transcripts.push(transcript),
+                    Err(message) => converted = Err(message),
+                }
+            })
+            .with_context(|| format!("Failed to parse {}", path.display()))?;
+            let mut transcripts = converted.map_err(|message| CliError::new("cache", message))?;
             for transcript in &transcripts {
                 check_mapper_bounds(transcript)
                     .and_then(|()| check_codon_table(transcript))
@@ -3140,6 +3183,54 @@ mod tests {
             refused.contains("source_cache `Other` is neither Ensembl nor RefSeq"),
             "{refused}"
         );
+    }
+
+    /// A shard that breaks off after a record the conversion refuses is refused
+    /// as malformed, and the first of two refused records names the refusal,
+    /// though each record is converted before the next is parsed.
+    #[test]
+    fn a_malformed_shard_is_refused_before_a_record_it_holds() {
+        let refused =
+            |id: &str| minimal(r#","source_cache":"Other""#).replace("ENST00000400375", id);
+        let load = |body: &str| {
+            let dir = cache_with_shards("vep_jc_refusals_", &[("21", body)]);
+            let shards = enumerate_transcript_shards(dir.path().to_str().unwrap()).unwrap();
+            format!(
+                "{:#}",
+                load_transcripts_for_chr("21", &shards["21"], &unchecked()).unwrap_err()
+            )
+        };
+        let (first, second) = (refused("ENST_A"), refused("ENST_B"));
+        let whole = load(&format!("[{first},{second}]"));
+        assert!(whole.contains("transcript ENST_A: source_cache"), "{whole}");
+        for cut in [format!("[{first},{second}"), format!("[{first}] ,")] {
+            let malformed = load(&cut);
+            assert!(malformed.contains("Failed to parse"), "{malformed}");
+        }
+    }
+
+    /// A loaded transcript's vectors hold their items and no spare room, which
+    /// the parse's own vectors, grown by doubling, would leave.
+    #[test]
+    fn a_loaded_transcripts_vectors_hold_no_spare_room() {
+        let exons: Vec<String> = (0..5)
+            .map(|i| format!(r#"{{"start":{},"end":{}}}"#, 100 * i + 1, 100 * i + 50))
+            .collect();
+        let exons = exons.join(",");
+        let codes = attributes(&[("TSL", "tsl1"); 5]);
+        let features = [r#"{"start":1,"end":2,"hseqname":"PF1"}"#; 5].join(",");
+        let transcript = transcript_from(&minimal(&format!(
+            r#"{codes},"exons":[{exons}],"variation_effect_feature_cache":{{"sorted_exons":[{exons}],"introns":[{exons}],"protein_features":[{features}]}}"#
+        )));
+        let vefc = transcript.vefc.as_ref().unwrap();
+        for held in [&transcript.exons, &vefc.sorted_exons] {
+            assert_eq!((held.len(), held.capacity()), (5, 5));
+        }
+        let (introns, features) = (&vefc.introns, &vefc.protein_features);
+        assert_eq!((introns.len(), introns.capacity()), (5, 5));
+        assert_eq!((features.len(), features.capacity()), (5, 5));
+        let attributes = &transcript.attributes;
+        assert_eq!((attributes.len(), attributes.capacity()), (5, 5));
     }
 
     /// Under a GENCODE flag a load counts the records it parsed, over every
